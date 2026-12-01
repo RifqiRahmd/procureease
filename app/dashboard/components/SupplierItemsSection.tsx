@@ -1,0 +1,482 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import Modal from './Modal';
+import SearchableSelect from './SearchableSelect';
+import type { ItemVariant, Supplier, SupplierItem } from '../types';
+
+interface SupplierItemsSectionProps {
+  supplierItems: SupplierItem[];
+  variants: ItemVariant[];
+  suppliers: Supplier[];
+  canManage: boolean;
+  onRefresh: () => Promise<void>;
+}
+
+const emptyForm = {
+  variant_id: '',
+  supplier_id: '',
+  price: '0',
+};
+
+export default function SupplierItemsSection({
+  supplierItems,
+  variants,
+  suppliers,
+  canManage,
+  onRefresh,
+}: SupplierItemsSectionProps) {
+  const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedItem, setSelectedItem] = useState('');
+  const [selectedType, setSelectedType] = useState('');
+  const [selectedBrand, setSelectedBrand] = useState('');
+  const [form, setForm] = useState(emptyForm);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const categoryOptions = useMemo(() => {
+    const unique = Array.from(new Set(supplierItems.map((r) => r.category_name))).sort((a, b) =>
+      a.localeCompare(b, 'id')
+    );
+    return unique.map((name) => ({ value: name, label: name }));
+  }, [supplierItems]);
+
+  const itemOptions = useMemo(() => {
+    if (!selectedCategory) return [];
+    const unique = Array.from(
+      new Set(
+        supplierItems
+          .filter((r) => r.category_name === selectedCategory)
+          .map((r) => r.item_name)
+      )
+    ).sort((a, b) => a.localeCompare(b, 'id'));
+    return unique.map((name) => ({ value: name, label: name }));
+  }, [supplierItems, selectedCategory]);
+
+  const typeOptions = useMemo(() => {
+    if (!selectedCategory || !selectedItem) return [];
+    const unique = Array.from(
+      new Set(
+        supplierItems
+          .filter((r) => r.category_name === selectedCategory && r.item_name === selectedItem)
+          .map((r) => r.type_name)
+      )
+    ).sort((a, b) => a.localeCompare(b, 'id'));
+    return unique.map((name) => ({ value: name, label: name }));
+  }, [supplierItems, selectedCategory, selectedItem]);
+
+  const brandOptions = useMemo(() => {
+    if (!selectedCategory || !selectedItem || !selectedType) return [];
+    const unique = Array.from(
+      new Set(
+        supplierItems
+          .filter(
+            (r) =>
+              r.category_name === selectedCategory &&
+              r.item_name === selectedItem &&
+              r.type_name === selectedType
+          )
+          .map((r) => r.brand_name)
+      )
+    ).sort((a, b) => a.localeCompare(b, 'id'));
+    return unique.map((name) => ({ value: name, label: name }));
+  }, [supplierItems, selectedCategory, selectedItem, selectedType]);
+
+  const filtered = supplierItems
+    .filter((row) => {
+      if (!canManage) {
+        if (selectedCategory && row.category_name !== selectedCategory) return false;
+        if (selectedItem && row.item_name !== selectedItem) return false;
+        if (selectedType && row.type_name !== selectedType) return false;
+        if (selectedBrand && row.brand_name !== selectedBrand) return false;
+      }
+
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        row.item_name.toLowerCase().includes(q) ||
+        row.category_name.toLowerCase().includes(q) ||
+        row.type_name.toLowerCase().includes(q) ||
+        row.brand_name.toLowerCase().includes(q) ||
+        (canManage && row.supplier_name.toLowerCase().includes(q)) ||
+        row.specification.toLowerCase().includes(q)
+      );
+    })
+    .reduce<typeof supplierItems>((acc, row) => {
+      if (!canManage) {
+        const existing = acc.findIndex((r) => r.variant_id === row.variant_id);
+        if (existing === -1) {
+          acc.push(row);
+        } else if (Number(row.price) > Number(acc[existing].price)) {
+          acc[existing] = row;
+        }
+        return acc;
+      }
+      acc.push(row);
+      return acc;
+    }, [])
+    .sort((a, b) => {
+      return (
+        a.category_name.localeCompare(b.category_name, 'id') ||
+        a.item_name.localeCompare(b.item_name, 'id') ||
+        a.type_name.localeCompare(b.type_name, 'id') ||
+        a.brand_name.localeCompare(b.brand_name, 'id')
+      );
+    });
+
+  const openCreateModal = () => {
+    setEditingId(null);
+    setForm(emptyForm);
+    setError('');
+    setModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingId(null);
+    setForm(emptyForm);
+    setError('');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const url = editingId ? `/api/supplier-items/${editingId}` : '/api/supplier-items';
+      const method = editingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          variant_id: Number(form.variant_id),
+          supplier_id: Number(form.supplier_id),
+          price: Number(form.price),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || 'Gagal menyimpan penawaran produk');
+        return;
+      }
+      closeModal();
+      await onRefresh();
+    } catch {
+      setError('Terjadi kesalahan jaringan');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleEdit = (row: SupplierItem) => {
+    setEditingId(row.id);
+    setForm({
+      variant_id: String(row.variant_id),
+      supplier_id: String(row.supplier_id),
+      price: String(row.price),
+    });
+    setError('');
+    setModalOpen(true);
+  };
+
+  const handleDelete = async (id: number) => {
+    if (!confirm('Hapus penawaran produk ini?')) return;
+    setError('');
+    const res = await fetch(`/api/supplier-items/${id}`, { method: 'DELETE' });
+    const json = await res.json();
+    if (!res.ok) {
+      setError(json.error || 'Gagal menghapus penawaran produk');
+      return;
+    }
+    await onRefresh();
+  };
+
+  const formatRupiah = (val: string | number) =>
+    new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(
+      Number(val || 0)
+    );
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <Modal
+        open={canManage && modalOpen}
+        title={editingId ? 'Edit Penawaran Produk' : 'Tambah Penawaran Produk'}
+        onClose={closeModal}
+      >
+        {error && (
+          <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)', fontSize: 13 }}>
+            {error}
+          </div>
+        )}
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="form-group">
+            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Variasi Barang *</label>
+            <SearchableSelect
+              required
+              allowClear={false}
+              placeholder="Cari barang, jenis, brand, atau spesifikasi..."
+              value={form.variant_id}
+              onChange={(val) => setForm({ ...form, variant_id: val })}
+              options={variants.map((v) => ({
+                value: String(v.id),
+                label: `${v.item_name} — ${v.type_name} (${v.brand_name})${v.specification ? ` • ${v.specification}` : ''} [${v.unit_symbol || v.unit_name}]`,
+              }))}
+            />
+          </div>
+          <div className="form-group">
+            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Supplier *</label>
+            <SearchableSelect
+              required
+              allowClear={false}
+              placeholder="Cari atau pilih supplier..."
+              value={form.supplier_id}
+              onChange={(val) => setForm({ ...form, supplier_id: val })}
+              options={suppliers.map((s) => ({
+                value: String(s.id),
+                label: s.supplier_name,
+              }))}
+            />
+          </div>
+          <div className="form-group">
+            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Harga (IDR) *</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              required
+              className="form-control"
+              value={form.price}
+              onChange={(e) => setForm({ ...form, price: e.target.value })}
+              style={{ borderRadius: 10 }}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={closeModal}
+              style={{ padding: '10px 16px', borderRadius: 10, background: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="btn btn-primary"
+              style={{ padding: '10px 18px', borderRadius: 10, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Plus size={16} />
+              {loading ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Tambah Penawaran'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <div className="card" style={{ padding: 24, overflowX: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
+          <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+            Tampilan Produk ({filtered.length})
+          </h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative', minWidth: 240 }}>
+              <Search size={15} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+              <input
+                type="text"
+                className="form-control"
+                placeholder={canManage ? 'Cari barang, jenis, brand, supplier...' : 'Cari kategori, barang, jenis, brand...'}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{ paddingLeft: 36, borderRadius: 10 }}
+              />
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="btn btn-primary"
+                style={{ padding: '10px 16px', borderRadius: 10, fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <Plus size={16} />
+                Tambah Produk
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!canManage && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gap: 10,
+              marginBottom: 16,
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-color)',
+              alignItems: 'end',
+            }}
+          >
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+                1. Kategori
+              </label>
+              <SearchableSelect
+                placeholder="Pilih kategori..."
+                value={selectedCategory}
+                onChange={(val) => {
+                  setSelectedCategory(val);
+                  setSelectedItem('');
+                  setSelectedType('');
+                  setSelectedBrand('');
+                }}
+                options={categoryOptions}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+                2. Nama Barang
+              </label>
+              <SearchableSelect
+                disabled={!selectedCategory}
+                placeholder={selectedCategory ? 'Pilih nama barang...' : 'Pilih kategori dulu'}
+                value={selectedItem}
+                onChange={(val) => {
+                  setSelectedItem(val);
+                  setSelectedType('');
+                  setSelectedBrand('');
+                }}
+                options={itemOptions}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+                3. Jenis
+              </label>
+              <SearchableSelect
+                disabled={!selectedItem}
+                placeholder={selectedItem ? 'Pilih jenis...' : 'Pilih barang dulu'}
+                value={selectedType}
+                onChange={(val) => {
+                  setSelectedType(val);
+                  setSelectedBrand('');
+                }}
+                options={typeOptions}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+                4. Brand
+              </label>
+              <SearchableSelect
+                disabled={!selectedType}
+                placeholder={selectedType ? 'Pilih brand...' : 'Pilih jenis dulu'}
+                value={selectedBrand}
+                onChange={(val) => setSelectedBrand(val)}
+                options={brandOptions}
+              />
+            </div>
+
+            {selectedCategory && (
+              <div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setSelectedCategory('');
+                    setSelectedItem('');
+                    setSelectedType('');
+                    setSelectedBrand('');
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--bg-tertiary)',
+                    color: 'var(--text-primary)',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  Reset
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
+              <th style={{ padding: '10px 8px' }}>Kategori</th>
+              <th style={{ padding: '10px 8px' }}>Nama Barang</th>
+              <th style={{ padding: '10px 8px' }}>Jenis</th>
+              <th style={{ padding: '10px 8px' }}>Brand</th>
+              <th style={{ padding: '10px 8px' }}>Spesifikasi</th>
+              <th style={{ padding: '10px 8px' }}>Satuan</th>
+              <th style={{ padding: '10px 8px' }}>Harga</th>
+              {canManage && <th style={{ padding: '10px 8px' }}>Supplier</th>}
+              {canManage && <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={canManage ? 9 : 7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Belum ada data penawaran produk.
+                </td>
+              </tr>
+            ) : (
+              filtered.map((row) => (
+                <tr key={row.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                  <td style={{ padding: '10px 8px' }}>{row.category_name}</td>
+                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>{row.item_name}</td>
+                  <td style={{ padding: '10px 8px' }}>{row.type_name}</td>
+                  <td style={{ padding: '10px 8px' }}>{row.brand_name}</td>
+                  <td style={{ padding: '10px 8px', maxWidth: 240 }}>{row.specification || '-'}</td>
+                  <td style={{ padding: '10px 8px' }}>{row.unit_symbol || row.unit_name}</td>
+                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>{formatRupiah(row.price)}</td>
+                  {canManage && <td style={{ padding: '10px 8px' }}>{row.supplier_name}</td>}
+                  {canManage && (
+                    <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => handleEdit(row)}
+                        style={{ padding: 6, marginRight: 6, borderRadius: 8, background: 'var(--primary-bg)', color: 'var(--primary)' }}
+                        title="Edit"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => handleDelete(row.id)}
+                        style={{ padding: 6, borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)' }}
+                        title="Hapus"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
