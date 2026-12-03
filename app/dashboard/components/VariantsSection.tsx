@@ -14,6 +14,7 @@ interface VariantsSectionProps {
   units: Unit[];
   categories: Category[];
   onRefresh: () => Promise<void>;
+  onNotify?: (message: string) => void;
 }
 
 const emptyVariantForm = { item_id: '', type_id: '', brand_id: '', unit_id: '', specification: '' };
@@ -22,7 +23,7 @@ const emptyItemForm = { category_id: '', item_name: '', description: '' };
 const emptyTypeForm = { item_id: '', type_name: '' };
 
 export default function VariantsSection({
-  variants, items, itemTypes, brands, units, categories, onRefresh,
+  variants, items, itemTypes, brands, units, categories, onRefresh, onNotify,
 }: VariantsSectionProps) {
 
   /* ── Variasi state ── */
@@ -90,7 +91,9 @@ export default function VariantsSection({
       });
       const json = await res.json();
       if (!res.ok) { setError(json.error || 'Gagal menyimpan variasi barang'); return; }
+      const wasEditing = Boolean(editingId);
       closeModal(); await onRefresh();
+      onNotify?.(wasEditing ? 'Variasi barang berhasil diperbarui' : 'Variasi barang berhasil ditambahkan');
     } catch { setError('Terjadi kesalahan jaringan'); } finally { setLoading(false); }
   };
 
@@ -200,7 +203,9 @@ export default function VariantsSection({
       });
       const json = await res.json();
       if (!res.ok) { setBarangError(json.error || 'Gagal menyimpan barang'); return; }
+      const wasEditing = Boolean(editingItemId);
       setItemForm(emptyItemForm); setEditingItemId(null); await onRefresh();
+      onNotify?.(wasEditing ? 'Barang berhasil diperbarui' : 'Barang berhasil ditambahkan');
     } finally { setBarangLoading(false); }
   };
 

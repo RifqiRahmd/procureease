@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import pool from '@/src/lib/db';
-import { handlePgError, requireAuth } from '@/src/lib/rbac';
+import { handlePgError, PR_ACCESS_ROLES, requireAuth, requireRoles } from '@/src/lib/rbac';
 
 export async function GET() {
-  const { error } = await requireAuth(true);
+  const { error } = await requireRoles(PR_ACCESS_ROLES);
   if (error) return error;
 
   try {

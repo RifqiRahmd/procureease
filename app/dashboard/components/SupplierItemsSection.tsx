@@ -12,6 +12,8 @@ interface SupplierItemsSectionProps {
   suppliers: Supplier[];
   canManage: boolean;
   onRefresh: () => Promise<void>;
+  onAddToRequest?: (row: SupplierItem) => void;
+  onNotify?: (message: string) => void;
 }
 
 const emptyForm = {
@@ -26,6 +28,8 @@ export default function SupplierItemsSection({
   suppliers,
   canManage,
   onRefresh,
+  onAddToRequest,
+  onNotify,
 }: SupplierItemsSectionProps) {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -163,8 +167,10 @@ export default function SupplierItemsSection({
         setError(json.error || 'Gagal menyimpan penawaran produk');
         return;
       }
+      const wasEditing = Boolean(editingId);
       closeModal();
       await onRefresh();
+      onNotify?.(wasEditing ? 'Penawaran produk berhasil diperbarui' : 'Barang berhasil ditambahkan');
     } catch {
       setError('Terjadi kesalahan jaringan');
     } finally {
@@ -428,13 +434,13 @@ export default function SupplierItemsSection({
               <th style={{ padding: '10px 8px' }}>Satuan</th>
               <th style={{ padding: '10px 8px' }}>Harga</th>
               {canManage && <th style={{ padding: '10px 8px' }}>Supplier</th>}
-              {canManage && <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>}
+              {(canManage || onAddToRequest) && <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>}
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={canManage ? 9 : 7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
+                <td colSpan={canManage ? 9 : onAddToRequest ? 8 : 7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
                   Belum ada data penawaran produk.
                 </td>
               </tr>
@@ -449,7 +455,7 @@ export default function SupplierItemsSection({
                   <td style={{ padding: '10px 8px' }}>{row.unit_symbol || row.unit_name}</td>
                   <td style={{ padding: '10px 8px', fontWeight: 600 }}>{formatRupiah(row.price)}</td>
                   {canManage && <td style={{ padding: '10px 8px' }}>{row.supplier_name}</td>}
-                  {canManage && (
+                  {canManage ? (
                     <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button
                         type="button"
@@ -470,7 +476,30 @@ export default function SupplierItemsSection({
                         <Trash2 size={14} />
                       </button>
                     </td>
-                  )}
+                  ) : onAddToRequest ? (
+                    <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => onAddToRequest(row)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 8,
+                          background: 'var(--primary-bg)',
+                          color: 'var(--primary)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                        title="Tambahkan ke daftar permintaan barang"
+                      >
+                        <Plus size={13} />
+                        Minta
+                      </button>
+                    </td>
+                  ) : null}
                 </tr>
               ))
             )}
