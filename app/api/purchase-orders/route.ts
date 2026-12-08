@@ -1,9 +1,7 @@
 import { NextResponse } from 'next/server';
 import pool from '@/src/lib/db';
 import {
-  buildDocumentNumber,
-  computePoTaxAndTotal,
-  insertPoDetails,
+  createSinglePoInTx,
   type PoItemInput,
 } from '@/src/lib/procurement-helpers';
 import { handlePgError, normalizeRole, PO_VIEW_ROLES, requireRoles } from '@/src/lib/rbac';
@@ -161,70 +159,26 @@ export async function POST(req: Request) {
 
     const userId = Number(session.user.id);
     const submit = Boolean(body.submit);
-    const status = submit ? 'Pending Manager' : 'Draft';
 
     await client.query('BEGIN');
 
-    let nomorPo = String(body.nomor_po ?? '').trim();
-    if (!nomorPo) {
-      const seqRes = await client.query<{ next_id: string }>(
-        'SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM purchase_orders'
-      );
-      nomorPo = buildDocumentNumber('PO', Number(seqRes.rows[0]?.next_id ?? 1));
-    }
-
-    const poInsert = await client.query<{ id: number }>(
-      `INSERT INTO purchase_orders
-         (nomor_po, supplier_id, staff_user_id, tanggal_po, tanggal_pengiriman, alamat_pengiriman, catatan, pajak, biaya_lain, status, submitted_at)
-       VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, 0, $8, $9, $10)
-       RETURNING id`,
-      [
-        nomorPo,
-        supplierId,
-        userId,
-        body.tanggal_po || null,
-        body.tanggal_pengiriman || null,
-        body.alamat_pengiriman?.trim() || null,
-        body.catatan?.trim() || null,
-        biayaLain,
-        status,
-        submit ? new Date() : null,
-      ]
-    );
-
-    const poId = Number(poInsert.rows[0].id);
-    const subtotal = await insertPoDetails(client, poId, supplierId, items);
-    const { pajak: computedPajak, grandTotal } = computePoTaxAndTotal(
-      subtotal,
-      biayaLain,
-      body.pajak_persen,
-      pajak
-    );
-
-    await client.query(
-      'UPDATE purchase_orders SET subtotal = $1, pajak = $2, grand_total = $3 WHERE id = $4',
-      [subtotal, computedPajak, grandTotal, poId]
-    );
-
-    await client.query(
-      `INSERT INTO purchase_order_history
-         (po_id, user_id, aktivitas, status_sebelumnya, status_baru, keterangan)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [
-        poId,
-        userId,
-        submit ? 'Membuat & Mengajukan PO' : 'Membuat Draft PO',
-        null,
-        status,
-        body.catatan?.trim() || null,
-      ]
-    );
+    const created = await createSinglePoInTx(client, {
+      nomor_po: body.nomor_po,
+      supplier_id: supplierId,
+      staff_user_id: userId,
+      tanggal_po: body.tanggal_po,
+      tanggal_pengiriman: body.tanggal_pengiriman,
+      alamat_pengiriman: body.alamat_pengiriman,
+      catatan: body.catatan,
+      pajak_persen: body.pajak_persen,
+      pajak,
+      biaya_lain: biayaLain,
+      submit,
+      items,
+    });
 
     await client.query('COMMIT');
-    return NextResponse.json(
-      { data: { id: poId, nomor_po: nomorPo, status, grand_total: grandTotal } },
-      { status: 201 }
-    );
+    return NextResponse.json({ data: created }, { status: 201 });
   } catch (err) {
     await client.query('ROLLBACK');
     if (

@@ -1,18 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { signOut } from 'next-auth/react';
 import {
-  Building2,
   CheckCircle2,
   ClipboardList,
-  FileCheck2,
-  FileSpreadsheet,
+  FileText,
   Layers,
-  LogOut,
   Package,
+  ShoppingCart,
+  Truck,
   X,
 } from 'lucide-react';
+import DashboardSidebar, { type SidebarNavItem, type SidebarNavSection } from './components/DashboardSidebar';
 import SupplierItemsSection from './components/SupplierItemsSection';
 import PurchaseRequestSection from './components/PurchaseRequestSection';
 import PurchaseRequestsSection from './components/PurchaseRequestsSection';
@@ -38,6 +37,7 @@ type TabId = 'produk' | 'permintaan' | 'pr' | 'po' | 'variasi' | 'supplier';
 
 interface DashboardClientProps {
   user: {
+    id?: string;
     name: string;
     email: string;
     role: string;
@@ -150,57 +150,62 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
     };
   }, []);
 
-  const menuItems = useMemo(() => {
-    const list: Array<{
-      id: TabId;
-      label: string;
-      icon: typeof Package;
-      badge?: number;
-    }> = [{ id: 'produk', label: 'Master Data Barang', icon: Package }];
+  const menuSections = useMemo<Array<SidebarNavSection<TabId>>>(() => {
+    const sections: Array<SidebarNavSection<TabId>> = [
+      {
+        section: 'Main',
+        items: [{ id: 'produk', label: 'Master Data Barang', icon: Package }],
+      },
+    ];
 
+    const procurementItems: Array<SidebarNavItem<TabId>> = [];
     if (isUser) {
-      list.push({
+      procurementItems.push({
         id: 'permintaan',
         label: 'Permintaan Barang',
         icon: ClipboardList,
         badge: requestItems.length > 0 ? requestItems.length : undefined,
       });
     }
-
     if (hasPrAccess) {
       const pendingPrCount = isStaff
         ? purchaseRequests.filter((p) => p.status === 'Submitted').length
         : 0;
-      list.push({
+      procurementItems.push({
         id: 'pr',
         label: 'Purchase Request',
-        icon: FileSpreadsheet,
+        icon: FileText,
         badge: pendingPrCount > 0 ? pendingPrCount : undefined,
       });
     }
-
     if (hasPoAccess) {
       const pendingPoCount = isManager
         ? purchaseOrders.filter((p) => p.status === 'Pending Manager').length
         : isDirector
         ? purchaseOrders.filter((p) => p.status === 'Pending Director').length
         : 0;
-      list.push({
+      procurementItems.push({
         id: 'po',
         label: 'Purchase Order',
-        icon: FileCheck2,
+        icon: ShoppingCart,
         badge: pendingPoCount > 0 ? pendingPoCount : undefined,
       });
     }
-
-    if (canManage) {
-      list.push(
-        { id: 'variasi', label: 'Variasi Barang', icon: Layers },
-        { id: 'supplier', label: 'Supplier', icon: Building2 }
-      );
+    if (procurementItems.length > 0) {
+      sections.push({ section: 'Procurement', items: procurementItems });
     }
 
-    return list;
+    if (canManage) {
+      sections.push({
+        section: 'Master Data',
+        items: [
+          { id: 'variasi', label: 'Variasi Barang', icon: Layers },
+          { id: 'supplier', label: 'Supplier', icon: Truck },
+        ],
+      });
+    }
+
+    return sections;
   }, [
     isUser,
     hasPrAccess,
@@ -322,130 +327,12 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
       style={{ minHeight: '100vh', display: 'flex', background: 'var(--bg-primary)' }}
     >
       {/* Sidebar */}
-      <aside
-        className="no-print"
-        style={{
-          width: 250,
-          height: '100vh',
-          position: 'sticky',
-          top: 0,
-          overflowY: 'auto',
-          background: 'var(--bg-card)',
-          borderRight: '1px solid var(--border-color)',
-          padding: '24px 16px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-          flexShrink: 0,
-        }}
-      >
-        <div>
-          <div style={{ padding: '0 8px 20px', borderBottom: '1px solid var(--border-color)', marginBottom: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <img
-                src="/asset/azm_logo.png"
-                alt="Aldzama Logo"
-                style={{
-                  height: 36,
-                  width: 59,
-                  objectFit: 'contain',
-                  flexShrink: 0,
-                }}
-              />
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.2 }}>
-                  ProcureEase
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                  Role:{' '}
-                  <span style={{ fontWeight: 700, color: 'var(--primary)', textTransform: 'capitalize' }}>
-                    {user.role}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <nav style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {menuItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className="btn"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    textAlign: 'left',
-                    fontSize: 14,
-                    fontWeight: isActive ? 700 : 500,
-                    background: isActive ? 'var(--primary-bg)' : 'transparent',
-                    color: isActive ? 'var(--primary)' : 'var(--text-primary)',
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                    <Icon size={17} />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.badge !== undefined && (
-                    <span
-                      style={{
-                        minWidth: 20,
-                        height: 20,
-                        padding: '0 6px',
-                        borderRadius: 999,
-                        background: 'var(--primary)',
-                        color: '#ffffff',
-                        fontSize: 11,
-                        fontWeight: 700,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div style={{ paddingTop: 16, borderTop: '1px solid var(--border-color)' }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{user.name}</div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 12 }}>{user.email}</div>
-          <button
-            type="button"
-            onClick={() => signOut({ callbackUrl: '/login' })}
-            className="btn"
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              padding: '9px 12px',
-              borderRadius: 10,
-              background: 'var(--danger-bg)',
-              color: 'var(--danger)',
-              border: '1px solid var(--danger)',
-              fontWeight: 600,
-              fontSize: 13,
-            }}
-          >
-            <LogOut size={15} />
-            Keluar
-          </button>
-        </div>
-      </aside>
+      <DashboardSidebar
+        sections={menuSections}
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        user={{ name: user.name, role: user.role }}
+      />
 
       {/* Main content */}
       <main className="dashboard-main" style={{ flex: 1, padding: '28px 32px', overflowX: 'auto' }}>
@@ -483,7 +370,6 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
                 role={role}
                 purchaseRequests={purchaseRequests}
                 variants={variants}
-                supplierItems={supplierItems}
                 onRefresh={refreshData}
                 onNotify={(msg) => showSnackbar(msg)}
                 onCreatePoFromPr={
@@ -500,7 +386,9 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
             {hasPoAccess && activeTab === 'po' && (
               <PurchaseOrdersSection
                 role={role}
+                currentUserId={user.id ? Number(user.id) : undefined}
                 purchaseOrders={purchaseOrders}
+                purchaseRequests={purchaseRequests}
                 suppliers={suppliers}
                 supplierItems={supplierItems}
                 prSourceForPo={prSourceForPo}

@@ -14,7 +14,8 @@ export interface PoItemInput {
 
 /**
  * Validates and inserts purchase_request_details inside an active transaction,
- * automatically resolving unit label, specification, and highest reference price.
+ * storing the requested item variant, unit, specification, and quantity only
+ * (supplier & pricing are selected later by Staff when creating a PO).
  */
 export async function insertPrDetails(
   client: PoolClient,
@@ -27,19 +28,15 @@ export async function insertPrDetails(
       specification: string;
       unit_name: string;
       unit_symbol: string | null;
-      max_price: string;
     }>(
       `SELECT
          iv.id,
          iv.specification,
          u.unit_name,
-         u.unit_symbol,
-         COALESCE(MAX(si.price), 0) AS max_price
+         u.unit_symbol
        FROM item_variants iv
        JOIN units u ON iv.unit_id = u.id
-       LEFT JOIN supplier_items si ON si.variant_id = iv.id AND si.is_active = true
-       WHERE iv.id = $1
-       GROUP BY iv.id, iv.specification, u.unit_name, u.unit_symbol`,
+       WHERE iv.id = $1`,
       [item.variant_id]
     );
 
@@ -48,21 +45,17 @@ export async function insertPrDetails(
     }
 
     const variant = variantRes.rows[0];
-    const hargaReferensi = Number(variant.max_price || 0);
-    const subtotalEstimasi = Number(item.jumlah) * hargaReferensi;
     const satuan = variant.unit_symbol || variant.unit_name;
 
     await client.query(
       `INSERT INTO purchase_request_details
          (pr_id, variant_id, jumlah, satuan, harga_referensi, subtotal_estimasi, spesifikasi, catatan)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+       VALUES ($1, $2, $3, $4, 0, 0, $5, $6)`,
       [
         prId,
         item.variant_id,
         item.jumlah,
         satuan,
-        hargaReferensi,
-        subtotalEstimasi,
         variant.specification || null,
         item.catatan?.trim() || null,
       ]
@@ -160,4 +153,94 @@ export function computePoTaxAndTotal(
 
   const pajak = Math.max(0, Number(pajakNominalFallback) || 0);
   return { pajak, grandTotal: subtotal + pajak + biayaLain };
+}
+
+export interface CreatePoInTxInput {
+  nomor_po?: string;
+  supplier_id: number;
+  staff_user_id: number;
+  tanggal_po?: string | null;
+  tanggal_pengiriman?: string | null;
+  alamat_pengiriman?: string | null;
+  catatan?: string | null;
+  pajak_persen?: unknown;
+  pajak?: unknown;
+  biaya_lain: number;
+  submit: boolean;
+  items: PoItemInput[];
+}
+
+export async function createSinglePoInTx(
+  client: PoolClient,
+  input: CreatePoInTxInput
+): Promise<{ id: number; nomor_po: string; status: string; grand_total: number }> {
+  const status = input.submit ? 'Pending Manager' : 'Draft';
+
+  let nomorPo = String(input.nomor_po ?? '').trim();
+  if (!nomorPo) {
+    const seqRes = await client.query<{ next_id: string }>(
+      'SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM purchase_orders'
+    );
+    let seq = Number(seqRes.rows[0]?.next_id ?? 1);
+    while (true) {
+      const candidate = buildDocumentNumber('PO', seq);
+      const dup = await client.query('SELECT 1 FROM purchase_orders WHERE nomor_po = $1 LIMIT 1', [
+        candidate,
+      ]);
+      if (dup.rowCount === 0) {
+        nomorPo = candidate;
+        break;
+      }
+      seq += 1;
+    }
+  }
+
+  const poInsert = await client.query<{ id: number }>(
+    `INSERT INTO purchase_orders
+       (nomor_po, supplier_id, staff_user_id, tanggal_po, tanggal_pengiriman, alamat_pengiriman, catatan, pajak, biaya_lain, status, submitted_at)
+     VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, 0, $8, $9, $10)
+     RETURNING id`,
+    [
+      nomorPo,
+      input.supplier_id,
+      input.staff_user_id,
+      input.tanggal_po || null,
+      input.tanggal_pengiriman || null,
+      input.alamat_pengiriman?.trim() || null,
+      input.catatan?.trim() || null,
+      input.biaya_lain,
+      status,
+      input.submit ? new Date() : null,
+    ]
+  );
+
+  const poId = Number(poInsert.rows[0].id);
+  const subtotal = await insertPoDetails(client, poId, input.supplier_id, input.items);
+  const { pajak: computedPajak, grandTotal } = computePoTaxAndTotal(
+    subtotal,
+    input.biaya_lain,
+    input.pajak_persen,
+    input.pajak
+  );
+
+  await client.query(
+    'UPDATE purchase_orders SET subtotal = $1, pajak = $2, grand_total = $3 WHERE id = $4',
+    [subtotal, computedPajak, grandTotal, poId]
+  );
+
+  await client.query(
+    `INSERT INTO purchase_order_history
+       (po_id, user_id, aktivitas, status_sebelumnya, status_baru, keterangan)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      poId,
+      input.staff_user_id,
+      input.submit ? 'Membuat & Mengajukan PO' : 'Membuat Draft PO',
+      null,
+      status,
+      input.catatan?.trim() || null,
+    ]
+  );
+
+  return { id: poId, nomor_po: nomorPo, status, grand_total: grandTotal };
 }

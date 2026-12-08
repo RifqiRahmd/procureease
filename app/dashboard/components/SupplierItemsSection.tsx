@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import Modal from './Modal';
 import SearchableSelect from './SearchableSelect';
+import SupplierPriceDropdown from './SupplierPriceDropdown';
 import type { ItemVariant, Supplier, SupplierItem } from '../types';
 
 interface SupplierItemsSectionProps {
@@ -41,6 +42,7 @@ export default function SupplierItemsSection({
   const [modalOpen, setModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [selectedOfferByVariant, setSelectedOfferByVariant] = useState<Record<number, number>>({});
 
   const categoryOptions = useMemo(() => {
     const unique = Array.from(new Set(supplierItems.map((r) => r.category_name))).sort((a, b) =>
@@ -90,47 +92,83 @@ export default function SupplierItemsSection({
     return unique.map((name) => ({ value: name, label: name }));
   }, [supplierItems, selectedCategory, selectedItem, selectedType]);
 
-  const filtered = supplierItems
-    .filter((row) => {
-      if (!canManage) {
-        if (selectedCategory && row.category_name !== selectedCategory) return false;
-        if (selectedItem && row.item_name !== selectedItem) return false;
-        if (selectedType && row.type_name !== selectedType) return false;
-        if (selectedBrand && row.brand_name !== selectedBrand) return false;
-      }
+  const groupedFiltered = useMemo(() => {
+    const groupsMap = new Map<
+      number,
+      { variantId: number; representative: SupplierItem; offers: SupplierItem[] }
+    >();
 
-      const q = search.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        row.item_name.toLowerCase().includes(q) ||
-        row.category_name.toLowerCase().includes(q) ||
-        row.type_name.toLowerCase().includes(q) ||
-        row.brand_name.toLowerCase().includes(q) ||
-        (canManage && row.supplier_name.toLowerCase().includes(q)) ||
-        row.specification.toLowerCase().includes(q)
-      );
-    })
-    .reduce<typeof supplierItems>((acc, row) => {
-      if (!canManage) {
-        const existing = acc.findIndex((r) => r.variant_id === row.variant_id);
-        if (existing === -1) {
-          acc.push(row);
-        } else if (Number(row.price) > Number(acc[existing].price)) {
-          acc[existing] = row;
+    for (const row of supplierItems) {
+      const variantId = Number(row.variant_id);
+      const existing = groupsMap.get(variantId);
+      if (!existing) {
+        groupsMap.set(variantId, {
+          variantId,
+          representative: row,
+          offers: [row],
+        });
+      } else {
+        existing.offers.push(row);
+        if (!canManage && Number(row.price) > Number(existing.representative.price)) {
+          existing.representative = row;
         }
-        return acc;
       }
-      acc.push(row);
-      return acc;
-    }, [])
-    .sort((a, b) => {
-      return (
-        a.category_name.localeCompare(b.category_name, 'id') ||
-        a.item_name.localeCompare(b.item_name, 'id') ||
-        a.type_name.localeCompare(b.type_name, 'id') ||
-        a.brand_name.localeCompare(b.brand_name, 'id')
-      );
-    });
+    }
+
+    const q = search.trim().toLowerCase();
+
+    const groups = Array.from(groupsMap.values())
+      .map((group) => {
+        const sortedOffers = [...group.offers].sort(
+          (a, b) =>
+            Number(a.price || 0) - Number(b.price || 0) ||
+            a.supplier_name.localeCompare(b.supplier_name, 'id')
+        );
+        return {
+          variantId: group.variantId,
+          offers: sortedOffers,
+          representative: canManage ? sortedOffers[0] : group.representative,
+        };
+      })
+      .filter(({ representative, offers }) => {
+        if (!canManage) {
+          if (selectedCategory && representative.category_name !== selectedCategory) return false;
+          if (selectedItem && representative.item_name !== selectedItem) return false;
+          if (selectedType && representative.type_name !== selectedType) return false;
+          if (selectedBrand && representative.brand_name !== selectedBrand) return false;
+        }
+
+        if (!q) return true;
+        return (
+          representative.item_name.toLowerCase().includes(q) ||
+          representative.category_name.toLowerCase().includes(q) ||
+          representative.type_name.toLowerCase().includes(q) ||
+          representative.brand_name.toLowerCase().includes(q) ||
+          representative.specification.toLowerCase().includes(q) ||
+          (canManage && offers.some((o) => o.supplier_name.toLowerCase().includes(q)))
+        );
+      })
+      .sort((a, b) => {
+        const rA = a.representative;
+        const rB = b.representative;
+        return (
+          rA.category_name.localeCompare(rB.category_name, 'id') ||
+          rA.item_name.localeCompare(rB.item_name, 'id') ||
+          rA.type_name.localeCompare(rB.type_name, 'id') ||
+          rA.brand_name.localeCompare(rB.brand_name, 'id')
+        );
+      });
+
+    return groups;
+  }, [
+    supplierItems,
+    canManage,
+    selectedCategory,
+    selectedItem,
+    selectedType,
+    selectedBrand,
+    search,
+  ]);
 
   const openCreateModal = () => {
     setEditingId(null);
@@ -282,10 +320,10 @@ export default function SupplierItemsSection({
         </form>
       </Modal>
 
-      <div className="card" style={{ padding: 24, overflowX: 'auto' }}>
+      <div className="card" style={{ padding: 24 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
           <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
-            Tampilan Produk ({filtered.length})
+            Tampilan Produk ({groupedFiltered.length})
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', minWidth: 240 }}>
@@ -423,88 +461,111 @@ export default function SupplierItemsSection({
           </div>
         )}
 
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
-              <th style={{ padding: '10px 8px' }}>Kategori</th>
-              <th style={{ padding: '10px 8px' }}>Nama Barang</th>
-              <th style={{ padding: '10px 8px' }}>Jenis</th>
-              <th style={{ padding: '10px 8px' }}>Brand</th>
-              <th style={{ padding: '10px 8px' }}>Spesifikasi</th>
-              <th style={{ padding: '10px 8px' }}>Satuan</th>
-              <th style={{ padding: '10px 8px' }}>Harga</th>
-              {canManage && <th style={{ padding: '10px 8px' }}>Supplier</th>}
-              {(canManage || onAddToRequest) && <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan={canManage ? 9 : onAddToRequest ? 8 : 7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  Belum ada data penawaran produk.
-                </td>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
+                <th style={{ padding: '10px 8px' }}>Kategori</th>
+                <th style={{ padding: '10px 8px' }}>Nama Barang</th>
+                <th style={{ padding: '10px 8px' }}>Jenis</th>
+                <th style={{ padding: '10px 8px' }}>Brand</th>
+                <th style={{ padding: '10px 8px' }}>Spesifikasi</th>
+                <th style={{ padding: '10px 8px' }}>Satuan</th>
+                <th style={{ padding: '10px 8px' }}>Harga</th>
+                {canManage && <th style={{ padding: '10px 8px' }}>Supplier</th>}
+                {(canManage || onAddToRequest) && <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>}
               </tr>
-            ) : (
-              filtered.map((row) => (
-                <tr key={row.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                  <td style={{ padding: '10px 8px' }}>{row.category_name}</td>
-                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>{row.item_name}</td>
-                  <td style={{ padding: '10px 8px' }}>{row.type_name}</td>
-                  <td style={{ padding: '10px 8px' }}>{row.brand_name}</td>
-                  <td style={{ padding: '10px 8px', maxWidth: 240 }}>{row.specification || '-'}</td>
-                  <td style={{ padding: '10px 8px' }}>{row.unit_symbol || row.unit_name}</td>
-                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>{formatRupiah(row.price)}</td>
-                  {canManage && <td style={{ padding: '10px 8px' }}>{row.supplier_name}</td>}
-                  {canManage ? (
-                    <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => handleEdit(row)}
-                        style={{ padding: 6, marginRight: 6, borderRadius: 8, background: 'var(--primary-bg)', color: 'var(--primary)' }}
-                        title="Edit"
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => handleDelete(row.id)}
-                        style={{ padding: 6, borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)' }}
-                        title="Hapus"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  ) : onAddToRequest ? (
-                    <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => onAddToRequest(row)}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: 8,
-                          background: 'var(--primary-bg)',
-                          color: 'var(--primary)',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                        }}
-                        title="Tambahkan ke daftar permintaan barang"
-                      >
-                        <Plus size={13} />
-                        Minta
-                      </button>
-                    </td>
-                  ) : null}
+            </thead>
+            <tbody>
+              {groupedFiltered.length === 0 ? (
+                <tr>
+                  <td colSpan={canManage ? 9 : onAddToRequest ? 8 : 7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
+                    Belum ada data penawaran produk.
+                  </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                groupedFiltered.map(({ variantId, representative, offers }) => {
+                  const selectedId = selectedOfferByVariant[variantId] ?? Number(offers[0].id);
+                  const activeOffer =
+                    offers.find((o) => Number(o.id) === selectedId) ?? representative;
+
+                  return (
+                    <tr key={variantId} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                      <td style={{ padding: '10px 8px' }}>{representative.category_name}</td>
+                      <td style={{ padding: '10px 8px', fontWeight: 600 }}>{representative.item_name}</td>
+                      <td style={{ padding: '10px 8px' }}>{representative.type_name}</td>
+                      <td style={{ padding: '10px 8px' }}>{representative.brand_name}</td>
+                      <td style={{ padding: '10px 8px', maxWidth: 240 }}>{representative.specification || '-'}</td>
+                      <td style={{ padding: '10px 8px' }}>{representative.unit_symbol || representative.unit_name}</td>
+                      <td style={{ padding: '10px 8px', fontWeight: 600 }}>
+                        {canManage ? (
+                          <SupplierPriceDropdown
+                            offers={offers}
+                            selectedOfferId={Number(activeOffer.id)}
+                            onSelect={(offerId) =>
+                              setSelectedOfferByVariant((prev) => ({ ...prev, [variantId]: offerId }))
+                            }
+                            formatRupiah={formatRupiah}
+                          />
+                        ) : (
+                          formatRupiah(representative.price)
+                        )}
+                      </td>
+                      {canManage && (
+                        <td style={{ padding: '10px 8px' }}>{activeOffer.supplier_name}</td>
+                      )}
+                      {canManage ? (
+                        <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => handleEdit(activeOffer)}
+                            style={{ padding: 6, marginRight: 6, borderRadius: 8, background: 'var(--primary-bg)', color: 'var(--primary)' }}
+                            title="Edit penawaran supplier terpilih"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => handleDelete(Number(activeOffer.id))}
+                            style={{ padding: 6, borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)' }}
+                            title="Hapus penawaran supplier terpilih"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      ) : onAddToRequest ? (
+                        <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => onAddToRequest(representative)}
+                            style={{
+                              padding: '6px 10px',
+                              borderRadius: 8,
+                              background: 'var(--primary-bg)',
+                              color: 'var(--primary)',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                            title="Tambahkan ke daftar permintaan barang"
+                          >
+                            <Plus size={13} />
+                            Minta
+                          </button>
+                        </td>
+                      ) : null}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

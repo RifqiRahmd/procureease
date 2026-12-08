@@ -17,6 +17,7 @@ async function DashboardContent() {
   return (
     <DashboardClient
       user={{
+        id: session.user.id,
         name: session.user.name ?? 'Pengguna',
         email: session.user.email ?? '',
         role: session.user.role,

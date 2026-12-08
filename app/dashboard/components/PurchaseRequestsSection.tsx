@@ -17,16 +17,14 @@ import StatusSelect, { type StatusOption } from './StatusSelect';
 import {
   formatDateShort,
   formatDateTime,
-  formatRupiah,
   getStatusBadgeStyle,
 } from './procurementUtils';
-import type { ItemVariant, PurchaseRequest, SupplierItem } from '../types';
+import type { ItemVariant, PurchaseRequest } from '../types';
 
 interface PurchaseRequestsSectionProps {
   role: string;
   purchaseRequests: PurchaseRequest[];
   variants: ItemVariant[];
-  supplierItems: SupplierItem[];
   onRefresh: () => Promise<void>;
   onNotify?: (message: string) => void;
   onCreatePoFromPr?: (pr: PurchaseRequest) => void;
@@ -36,7 +34,6 @@ interface DraftPrItem {
   variant_id: number;
   label: string;
   satuan: string;
-  harga_referensi: number;
   jumlah: number;
   catatan: string;
 }
@@ -45,7 +42,6 @@ export default function PurchaseRequestsSection({
   role,
   purchaseRequests,
   variants,
-  supplierItems,
   onRefresh,
   onNotify,
   onCreatePoFromPr,
@@ -73,29 +69,16 @@ export default function PurchaseRequestsSection({
   const [processStatus, setProcessStatus] = useState<'Diproses' | 'Selesai' | 'Ditolak'>('Diproses');
   const [processNote, setProcessNote] = useState('');
 
-  // Map variant_id -> highest reference price from supplierItems
-  const maxPriceMap = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const row of supplierItems) {
-      const vid = Number(row.variant_id);
-      const price = Number(row.price || 0);
-      const prev = map.get(vid) ?? 0;
-      if (price > prev) map.set(vid, price);
-    }
-    return map;
-  }, [supplierItems]);
-
   const variantOptions = useMemo(
     () =>
       variants.map((v) => {
-        const refPrice = maxPriceMap.get(Number(v.id)) ?? 0;
         const unit = v.unit_symbol || v.unit_name;
         return {
           value: String(v.id),
-          label: `${v.item_name} — ${v.type_name} (${v.brand_name})${v.specification ? ` • ${v.specification}` : ''} [${unit}]${refPrice > 0 ? ` — Est. ${formatRupiah(refPrice)}` : ''}`,
+          label: `${v.item_name} — ${v.type_name} (${v.brand_name})${v.specification ? ` • ${v.specification}` : ''} [${unit}]`,
         };
       }),
-    [variants, maxPriceMap]
+    [variants]
   );
 
   const filteredList = useMemo(() => {
@@ -151,7 +134,6 @@ export default function PurchaseRequestsSection({
         variant_id: Number(it.variant_id),
         label: `${it.item_name} — ${it.type_name} (${it.brand_name})`,
         satuan: it.satuan || '-',
-        harga_referensi: Number(it.harga_referensi || 0),
         jumlah: Number(it.jumlah),
         catatan: it.catatan ?? '',
       }))
@@ -171,7 +153,6 @@ export default function PurchaseRequestsSection({
     const variantId = Number(v.id);
     const qty = Math.max(1, Number(pickQty) || 1);
     const note = pickNote.trim();
-    const refPrice = maxPriceMap.get(variantId) ?? 0;
     const satuan = v.unit_symbol || v.unit_name;
 
     setDraftItems((prev) => {
@@ -185,7 +166,6 @@ export default function PurchaseRequestsSection({
           variant_id: variantId,
           label: `${v.item_name} — ${v.type_name} (${v.brand_name})`,
           satuan,
-          harga_referensi: refPrice,
           jumlah: qty,
           catatan: note,
         },
@@ -292,10 +272,7 @@ export default function PurchaseRequestsSection({
     }
   };
 
-  const draftEstimateTotal = draftItems.reduce(
-    (sum, it) => sum + it.jumlah * it.harga_referensi,
-    0
-  );
+  const draftTotalQty = draftItems.reduce((sum, it) => sum + it.jumlah, 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -443,74 +420,66 @@ export default function PurchaseRequestsSection({
         {/* Items list */}
         <div style={{ overflowX: 'auto', marginBottom: 16 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
-                <th style={{ padding: '8px' }}>Barang</th>
-                <th style={{ padding: '8px', width: 90 }}>Qty</th>
-                <th style={{ padding: '8px' }}>Satuan</th>
-                <th style={{ padding: '8px' }}>Est. Harga</th>
-                <th style={{ padding: '8px' }}>Subtotal Est.</th>
-                <th style={{ padding: '8px' }}>Catatan</th>
-                <th style={{ padding: '8px', textAlign: 'right' }}>Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {draftItems.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: 18, textAlign: 'center', color: 'var(--text-muted)' }}>
-                    Belum ada barang ditambahkan.
-                  </td>
-                </tr>
-              ) : (
-                draftItems.map((it, idx) => (
-                  <tr key={`${it.variant_id}-${idx}`} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                    <td style={{ padding: '8px', fontWeight: 600 }}>{it.label}</td>
-                    <td style={{ padding: '8px' }}>
-                      <input
-                        type="number"
-                        min={1}
-                        step="any"
-                        className="form-control"
-                        value={it.jumlah}
-                        onChange={(e) => {
-                          const next = Math.max(1, Number(e.target.value) || 1);
-                          setDraftItems((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, jumlah: next } : row))
-                          );
-                        }}
-                        style={{ padding: '5px 8px', borderRadius: 8, width: 76, fontSize: 12.5 }}
-                      />
-                    </td>
-                    <td style={{ padding: '8px' }}>{it.satuan}</td>
-                    <td style={{ padding: '8px' }}>
-                      {it.harga_referensi > 0 ? formatRupiah(it.harga_referensi) : '-'}
-                    </td>
-                    <td style={{ padding: '8px', fontWeight: 600 }}>
-                      {it.harga_referensi > 0 ? formatRupiah(it.jumlah * it.harga_referensi) : '-'}
-                    </td>
-                    <td style={{ padding: '8px' }}>{it.catatan || '-'}</td>
-                    <td style={{ padding: '8px', textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setDraftItems((prev) => prev.filter((_, i) => i !== idx))}
-                        style={{ padding: 6, borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)' }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
+                    <th style={{ padding: '8px' }}>Barang</th>
+                    <th style={{ padding: '8px', width: 90 }}>Qty</th>
+                    <th style={{ padding: '8px' }}>Satuan</th>
+                    <th style={{ padding: '8px' }}>Catatan</th>
+                    <th style={{ padding: '8px', textAlign: 'right' }}>Aksi</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody>
+                  {draftItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ padding: 18, textAlign: 'center', color: 'var(--text-muted)' }}>
+                        Belum ada barang ditambahkan.
+                      </td>
+                    </tr>
+                  ) : (
+                    draftItems.map((it, idx) => (
+                      <tr key={`${it.variant_id}-${idx}`} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '8px', fontWeight: 600 }}>{it.label}</td>
+                        <td style={{ padding: '8px' }}>
+                          <input
+                            type="number"
+                            min={1}
+                            step="any"
+                            className="form-control"
+                            value={it.jumlah}
+                            onChange={(e) => {
+                              const next = Math.max(1, Number(e.target.value) || 1);
+                              setDraftItems((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, jumlah: next } : row))
+                              );
+                            }}
+                            style={{ padding: '5px 8px', borderRadius: 8, width: 76, fontSize: 12.5 }}
+                          />
+                        </td>
+                        <td style={{ padding: '8px' }}>{it.satuan}</td>
+                        <td style={{ padding: '8px' }}>{it.catatan || '-'}</td>
+                        <td style={{ padding: '8px', textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setDraftItems((prev) => prev.filter((_, i) => i !== idx))}
+                            style={{ padding: 6, borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)' }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>
-            Total Estimasi:{' '}
-            <span style={{ color: 'var(--primary)' }}>{formatRupiah(draftEstimateTotal)}</span>
-          </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-muted)' }}>
+                Total Item: <strong style={{ color: 'var(--text-primary)' }}>{draftItems.length}</strong> &nbsp;|&nbsp; Total Qty:{' '}
+                <strong style={{ color: 'var(--primary)' }}>{draftTotalQty}</strong>
+              </div>
           <div style={{ display: 'flex', gap: 10 }}>
             <button
               type="button"
@@ -608,8 +577,6 @@ export default function PurchaseRequestsSection({
                     <th style={{ padding: '8px' }}>Barang</th>
                     <th style={{ padding: '8px' }}>Spesifikasi</th>
                     <th style={{ padding: '8px' }}>Qty</th>
-                    <th style={{ padding: '8px' }}>Harga Ref.</th>
-                    <th style={{ padding: '8px' }}>Subtotal Est.</th>
                     <th style={{ padding: '8px' }}>Catatan</th>
                   </tr>
                 </thead>
@@ -626,20 +593,11 @@ export default function PurchaseRequestsSection({
                       <td style={{ padding: '8px', fontWeight: 600 }}>
                         {it.jumlah} {it.satuan || ''}
                       </td>
-                      <td style={{ padding: '8px' }}>{formatRupiah(it.harga_referensi)}</td>
-                      <td style={{ padding: '8px', fontWeight: 600 }}>
-                        {formatRupiah(it.subtotal_estimasi)}
-                      </td>
                       <td style={{ padding: '8px' }}>{it.catatan || '-'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
-
-            <div style={{ textAlign: 'right', fontSize: 14, fontWeight: 700 }}>
-              Total Estimasi:{' '}
-              <span style={{ color: 'var(--primary)' }}>{formatRupiah(detailPr.total_estimasi)}</span>
             </div>
 
             {detailPr.history.length > 0 && (
@@ -796,7 +754,6 @@ export default function PurchaseRequestsSection({
               <th style={{ padding: '10px 8px' }}>Tgl Dibutuhkan</th>
               <th style={{ padding: '10px 8px' }}>Tujuan</th>
               <th style={{ padding: '10px 8px' }}>Jml Item</th>
-              <th style={{ padding: '10px 8px' }}>Est. Total</th>
               <th style={{ padding: '10px 8px' }}>Status</th>
               <th style={{ padding: '10px 8px', textAlign: 'right' }}>Aksi</th>
             </tr>
@@ -804,7 +761,7 @@ export default function PurchaseRequestsSection({
           <tbody>
             {filteredList.length === 0 ? (
               <tr>
-                <td colSpan={9} style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
+                <td colSpan={8} style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
                   Belum ada data Purchase Request.
                 </td>
               </tr>
@@ -817,9 +774,6 @@ export default function PurchaseRequestsSection({
                   <td style={{ padding: '10px 8px' }}>{formatDateShort(pr.tanggal_dibutuhkan)}</td>
                   <td style={{ padding: '10px 8px', maxWidth: 200 }}>{pr.tujuan_pengajuan || '-'}</td>
                   <td style={{ padding: '10px 8px' }}>{pr.items.length} item</td>
-                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>
-                    {formatRupiah(pr.total_estimasi)}
-                  </td>
                   <td style={{ padding: '10px 8px' }}>
                     <span
                       style={{

@@ -25,7 +25,9 @@ import type { PurchaseOrder, PurchaseRequest, Supplier, SupplierItem } from '../
 
 interface PurchaseOrdersSectionProps {
   role: string;
+  currentUserId?: number;
   purchaseOrders: PurchaseOrder[];
+  purchaseRequests: PurchaseRequest[];
   suppliers: Supplier[];
   supplierItems: SupplierItem[];
   prSourceForPo: PurchaseRequest | null;
@@ -44,9 +46,23 @@ interface DraftPoItem {
   catatan: string;
 }
 
+interface PrAssignmentRow {
+  pr_detail_id: number;
+  variant_id: number;
+  label: string;
+  satuan: string;
+  spesifikasi: string;
+  included: boolean;
+  jumlah: number;
+  supplier_item_id: string;
+  catatan: string;
+}
+
 export default function PurchaseOrdersSection({
   role,
+  currentUserId,
   purchaseOrders,
+  purchaseRequests,
   suppliers,
   supplierItems,
   prSourceForPo,
@@ -61,15 +77,16 @@ export default function PurchaseOrdersSection({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [formOpen, setFormOpen] = useState(false);
   const [editingPoId, setEditingPoId] = useState<number | null>(null);
+  const [selectedPrId, setSelectedPrId] = useState('');
   const [nomorPo, setNomorPo] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [tanggalPo, setTanggalPo] = useState('');
   const [tanggalPengiriman, setTanggalPengiriman] = useState('');
-  const [alamatPengiriman, setAlamatPengiriman] = useState('');
   const [catatan, setCatatan] = useState('');
   const [pajakPersen, setPajakPersen] = useState<'11' | '12'>('11');
   const [biayaLain, setBiayaLain] = useState('0');
   const [draftItems, setDraftItems] = useState<DraftPoItem[]>([]);
+  const [prAssignments, setPrAssignments] = useState<PrAssignmentRow[]>([]);
 
   const [pickSupplierItemId, setPickSupplierItemId] = useState('');
   const [pickQty, setPickQty] = useState('1');
@@ -81,11 +98,31 @@ export default function PurchaseOrdersSection({
   const [approvalTarget, setApprovalTarget] = useState<PurchaseOrder | null>(null);
   const [approvalNote, setApprovalNote] = useState('');
 
+  const buildPrAssignments = (pr: PurchaseRequest): PrAssignmentRow[] =>
+    pr.items.map((it) => {
+      const vid = Number(it.variant_id);
+      const offers = supplierItems
+        .filter((si) => Number(si.variant_id) === vid)
+        .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+      return {
+        pr_detail_id: Number(it.id),
+        variant_id: vid,
+        label: `${it.item_name} — ${it.type_name} (${it.brand_name})`,
+        satuan: it.satuan || '-',
+        spesifikasi: it.spesifikasi || '',
+        included: offers.length > 0,
+        jumlah: Number(it.jumlah),
+        supplier_item_id: offers.length === 1 ? String(offers[0].id) : '',
+        catatan: it.catatan ?? '',
+      };
+    });
+
   // Auto-open PO form when Staff clicks "Buat PO" from a PR
   useEffect(() => {
     if (!isStaff || !prSourceForPo) return;
     const timer = window.setTimeout(() => {
       setEditingPoId(null);
+      setSelectedPrId(String(prSourceForPo.id));
       setNomorPo('');
       setSupplierId('');
       setTanggalPo(new Date().toISOString().slice(0, 10));
@@ -94,11 +131,29 @@ export default function PurchaseOrdersSection({
           ? String(prSourceForPo.tanggal_dibutuhkan).slice(0, 10)
           : ''
       );
-      setAlamatPengiriman('');
       setCatatan(`Ref PR: ${prSourceForPo.nomor_pr}${prSourceForPo.tujuan_pengajuan ? ` (${prSourceForPo.tujuan_pengajuan})` : ''}`);
       setPajakPersen('11');
       setBiayaLain('0');
       setDraftItems([]);
+      setPrAssignments(
+        prSourceForPo.items.map((it) => {
+          const vid = Number(it.variant_id);
+          const offers = supplierItems
+            .filter((si) => Number(si.variant_id) === vid)
+            .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+          return {
+            pr_detail_id: Number(it.id),
+            variant_id: vid,
+            label: `${it.item_name} — ${it.type_name} (${it.brand_name})`,
+            satuan: it.satuan || '-',
+            spesifikasi: it.spesifikasi || '',
+            included: offers.length > 0,
+            jumlah: Number(it.jumlah),
+            supplier_item_id: offers.length === 1 ? String(offers[0].id) : '',
+            catatan: it.catatan ?? '',
+          };
+        })
+      );
       setPickSupplierItemId('');
       setPickQty('1');
       setPickNote('');
@@ -106,7 +161,74 @@ export default function PurchaseOrdersSection({
       setFormOpen(true);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [isStaff, prSourceForPo]);
+  }, [isStaff, prSourceForPo, supplierItems]);
+
+  const availablePrs = useMemo(
+    () =>
+      purchaseRequests.filter(
+        (pr) => pr.status === 'Submitted' || pr.status === 'Diproses'
+      ),
+    [purchaseRequests]
+  );
+
+  const activePr = useMemo(() => {
+    if (!selectedPrId) return null;
+    const pid = Number(selectedPrId);
+    return (
+      availablePrs.find((p) => Number(p.id) === pid) ??
+      (prSourceForPo && Number(prSourceForPo.id) === pid ? prSourceForPo : null)
+    );
+  }, [selectedPrId, availablePrs, prSourceForPo]);
+
+  const splitPoGroups = useMemo(() => {
+    if (!activePr) return [];
+    const taxRate = Number(pajakPersen) / 100;
+    const extraCost = Math.max(0, Number(biayaLain) || 0);
+    const groupMap = new Map<
+      number,
+      {
+        supplierId: number;
+        supplierName: string;
+        items: Array<{
+          supplier_item_id: number;
+          label: string;
+          satuan: string;
+          jumlah: number;
+          harga_satuan: number;
+          catatan: string;
+        }>;
+      }
+    >();
+
+    for (const row of prAssignments) {
+      if (!row.included || !row.supplier_item_id) continue;
+      const offer = supplierItems.find((si) => Number(si.id) === Number(row.supplier_item_id));
+      if (!offer) continue;
+
+      const sid = Number(offer.supplier_id);
+      const entry = groupMap.get(sid) ?? {
+        supplierId: sid,
+        supplierName: offer.supplier_name,
+        items: [],
+      };
+      entry.items.push({
+        supplier_item_id: Number(offer.id),
+        label: row.label,
+        satuan: row.satuan,
+        jumlah: row.jumlah,
+        harga_satuan: Number(offer.price || 0),
+        catatan: row.catatan,
+      });
+      groupMap.set(sid, entry);
+    }
+
+    return Array.from(groupMap.values()).map((g) => {
+      const subtotal = g.items.reduce((s, it) => s + it.jumlah * it.harga_satuan, 0);
+      const taxAmount = Math.round(subtotal * taxRate * 100) / 100;
+      const grandTotal = subtotal + taxAmount + extraCost;
+      return { ...g, subtotal, taxAmount, grandTotal };
+    });
+  }, [activePr, prAssignments, supplierItems, pajakPersen, biayaLain]);
 
   const supplierProducts = useMemo(() => {
     const sid = Number(supplierId);
@@ -145,15 +267,16 @@ export default function PurchaseOrdersSection({
   const openCreateModal = () => {
     onClearPrSource();
     setEditingPoId(null);
+    setSelectedPrId('');
     setNomorPo('');
     setSupplierId('');
     setTanggalPo(new Date().toISOString().slice(0, 10));
     setTanggalPengiriman('');
-    setAlamatPengiriman('');
     setCatatan('');
     setPajakPersen('11');
     setBiayaLain('0');
     setDraftItems([]);
+    setPrAssignments([]);
     setPickSupplierItemId('');
     setPickQty('1');
     setPickNote('');
@@ -164,11 +287,12 @@ export default function PurchaseOrdersSection({
   const openEditModal = (po: PurchaseOrder) => {
     onClearPrSource();
     setEditingPoId(po.id);
+    setSelectedPrId('');
+    setPrAssignments([]);
     setNomorPo(po.nomor_po);
     setSupplierId(String(po.supplier_id));
     setTanggalPo(po.tanggal_po ? String(po.tanggal_po).slice(0, 10) : '');
     setTanggalPengiriman(po.tanggal_pengiriman ? String(po.tanggal_pengiriman).slice(0, 10) : '');
-    setAlamatPengiriman(po.alamat_pengiriman ?? '');
     setCatatan(po.catatan ?? '');
     const inferredTaxRate: '11' | '12' =
       Number(po.subtotal) > 0 && (Number(po.pajak) / Number(po.subtotal)) * 100 >= 11.5
@@ -194,36 +318,50 @@ export default function PurchaseOrdersSection({
     setFormOpen(true);
   };
 
+  const handleSelectPr = (prIdStr: string) => {
+    setSelectedPrId(prIdStr);
+    if (!prIdStr) {
+      if (prSourceForPo) onClearPrSource();
+      setPrAssignments([]);
+      setDraftItems([]);
+      return;
+    }
+
+    const pid = Number(prIdStr);
+    const chosenPr =
+      availablePrs.find((p) => Number(p.id) === pid) ??
+      (prSourceForPo && Number(prSourceForPo.id) === pid ? prSourceForPo : null);
+    if (!chosenPr) return;
+
+    if (chosenPr.tanggal_dibutuhkan) {
+      setTanggalPengiriman(String(chosenPr.tanggal_dibutuhkan).slice(0, 10));
+    }
+    setCatatan(
+      `Ref PR: ${chosenPr.nomor_pr}${chosenPr.tujuan_pengajuan ? ` (${chosenPr.tujuan_pengajuan})` : ''}`
+    );
+    setPrAssignments(buildPrAssignments(chosenPr));
+  };
+
   const handleSelectSupplier = (nextSupplierId: string) => {
     setSupplierId(nextSupplierId);
     setPickSupplierItemId('');
+    setDraftItems([]);
+  };
 
-    const sid = Number(nextSupplierId);
-    if (prSourceForPo && sid) {
-      // Auto-populate PR items that this supplier provides
-      const matched: DraftPoItem[] = [];
-      for (const prItem of prSourceForPo.items) {
-        const offer = supplierItems.find(
-          (si) =>
-            Number(si.supplier_id) === sid &&
-            Number(si.variant_id) === Number(prItem.variant_id)
-        );
-        if (offer) {
-          matched.push({
-            supplier_item_id: Number(offer.id),
-            variant_id: Number(offer.variant_id),
-            label: `${offer.item_name} — ${offer.type_name} (${offer.brand_name})`,
-            satuan: offer.unit_symbol || offer.unit_name,
-            harga_satuan: Number(offer.price || 0),
-            jumlah: Number(prItem.jumlah),
-            catatan: prItem.catatan ?? '',
-          });
-        }
-      }
-      setDraftItems(matched);
-    } else {
-      setDraftItems([]);
-    }
+  const handlePickCheapestAll = () => {
+    setPrAssignments((prev) =>
+      prev.map((row) => {
+        const offers = supplierItems
+          .filter((si) => Number(si.variant_id) === row.variant_id)
+          .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+        if (offers.length === 0) return row;
+        return {
+          ...row,
+          included: true,
+          supplier_item_id: String(offers[0].id),
+        };
+      })
+    );
   };
 
   const handleAddDraftItem = () => {
@@ -262,7 +400,67 @@ export default function PurchaseOrdersSection({
     setPickNote('');
   };
 
+  const isPrSplitMode = !editingPoId && Boolean(activePr);
+
   const handleSavePo = async (submit: boolean) => {
+    if (isPrSplitMode && activePr) {
+      const missingSupplier = prAssignments.some((row) => row.included && !row.supplier_item_id);
+      if (missingSupplier) {
+        setError('Pilih supplier untuk semua item PR yang dicentang, atau hapus centang item yang belum ingin dibuatkan PO.');
+        return;
+      }
+      if (splitPoGroups.length === 0) {
+        setError('Centang minimal 1 item PR dan pilih suppliernya.');
+        return;
+      }
+
+      setError('');
+      setSubmitting(true);
+      try {
+        const res = await fetch('/api/purchase-orders/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pr_id: Number(activePr.id),
+            tanggal_po: tanggalPo || undefined,
+            tanggal_pengiriman: tanggalPengiriman || null,
+            catatan: catatan.trim() || null,
+            pajak_persen: Number(pajakPersen),
+            biaya_lain: Number(biayaLain) || 0,
+            submit,
+            groups: splitPoGroups.map((g) => ({
+              supplier_id: g.supplierId,
+              nomor_po: splitPoGroups.length === 1 ? nomorPo.trim() || undefined : undefined,
+              items: g.items.map((it) => ({
+                supplier_item_id: it.supplier_item_id,
+                jumlah: it.jumlah,
+                catatan: it.catatan,
+              })),
+            })),
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json.error || 'Gagal membuat Purchase Order');
+          return;
+        }
+        const createdCount = Array.isArray(json.data) ? json.data.length : splitPoGroups.length;
+        setFormOpen(false);
+        onClearPrSource();
+        await onRefresh();
+        onNotify?.(
+          submit
+            ? `${createdCount} Purchase Order berhasil dibuat & diajukan ke Manajer`
+            : `${createdCount} Draft Purchase Order berhasil dibuat`
+        );
+      } catch {
+        setError('Terjadi kesalahan jaringan');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!supplierId) {
       setError('Supplier wajib dipilih.');
       return;
@@ -285,7 +483,6 @@ export default function PurchaseOrdersSection({
           supplier_id: Number(supplierId),
           tanggal_po: tanggalPo || undefined,
           tanggal_pengiriman: tanggalPengiriman || null,
-          alamat_pengiriman: alamatPengiriman.trim() || null,
           catatan: catatan.trim() || null,
           pajak_persen: Number(pajakPersen),
           biaya_lain: Number(biayaLain) || 0,
@@ -400,42 +597,80 @@ export default function PurchaseOrdersSection({
           </div>
         )}
 
-        {prSourceForPo && (
-          <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 8, background: 'var(--primary-bg)', color: 'var(--primary)', fontSize: 12.5 }}>
-            Membuat PO dari referensi <strong>{prSourceForPo.nomor_pr}</strong> ({prSourceForPo.items.length} item). Pilih Supplier di bawah untuk memuat penawaran item yang tersedia.
+        {!editingPoId && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: 12,
+              borderRadius: 12,
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-color)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                Referensi Purchase Request dari Warehouse (Opsional)
+              </label>
+              <SearchableSelect
+                placeholder={
+                  availablePrs.length > 0
+                    ? 'Pilih PR untuk memilih supplier tiap item (auto-split PO per supplier)...'
+                    : 'Belum ada PR berstatus Submitted / Diproses'
+                }
+                disabled={availablePrs.length === 0 && !activePr}
+                value={selectedPrId}
+                onChange={handleSelectPr}
+                options={availablePrs.map((pr) => ({
+                  value: String(pr.id),
+                  label: `${pr.nomor_pr} — ${pr.warehouse_user_name} (${pr.items.length} item)${pr.tujuan_pengajuan ? ` • ${pr.tujuan_pengajuan}` : ''}`,
+                }))}
+              />
+            </div>
+            {activePr && (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Pilih supplier untuk setiap item PR di bawah. Jika item berasal dari beberapa supplier berbeda, sistem otomatis memecah menjadi beberapa PO (1 PO per supplier).
+              </div>
+            )}
           </div>
         )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 14 }}>
-          <div className="form-group">
-            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-              Nomor PO (otomatis jika kosong)
-            </label>
-            <input
-              type="text"
-              className="form-control"
-              placeholder="Otomatis: PO-YYYYMMDD-XXXX"
-              value={nomorPo}
-              onChange={(e) => setNomorPo(e.target.value)}
-              style={{ borderRadius: 10 }}
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-              Supplier *
-            </label>
-            <SearchableSelect
-              required
-              allowClear={false}
-              placeholder="Pilih supplier..."
-              value={supplierId}
-              onChange={handleSelectSupplier}
-              options={suppliers.map((s) => ({
-                value: String(s.id),
-                label: s.supplier_name,
-              }))}
-            />
-          </div>
+          {(!isPrSplitMode || splitPoGroups.length <= 1) && (
+            <div className="form-group">
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                Nomor PO (otomatis jika kosong)
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="Otomatis: PO-YYYYMMDD-XXXX"
+                value={nomorPo}
+                onChange={(e) => setNomorPo(e.target.value)}
+                style={{ borderRadius: 10 }}
+              />
+            </div>
+          )}
+          {!isPrSplitMode && (
+            <div className="form-group">
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                Supplier *
+              </label>
+              <SearchableSelect
+                required
+                allowClear={false}
+                placeholder="Pilih supplier..."
+                value={supplierId}
+                onChange={handleSelectSupplier}
+                options={suppliers.map((s) => ({
+                  value: String(s.id),
+                  label: s.supplier_name,
+                }))}
+              />
+            </div>
+          )}
           <div className="form-group">
             <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
               Tanggal PO
@@ -462,19 +697,6 @@ export default function PurchaseOrdersSection({
           </div>
           <div className="form-group">
             <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-              Alamat Pengiriman
-            </label>
-            <input
-              type="text"
-              className="form-control"
-              placeholder="Alamat gudang / kantor..."
-              value={alamatPengiriman}
-              onChange={(e) => setAlamatPengiriman(e.target.value)}
-              style={{ borderRadius: 10 }}
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
               Catatan PO
             </label>
             <input
@@ -488,7 +710,267 @@ export default function PurchaseOrdersSection({
           </div>
         </div>
 
-        {/* Item Picker */}
+        {isPrSplitMode && activePr ? (
+          <>
+            {/* Per-item supplier assignment */}
+            <div
+              style={{
+                padding: 14,
+                borderRadius: 12,
+                background: 'var(--bg-primary)',
+                border: '1px solid var(--border-color)',
+                marginBottom: 14,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  marginBottom: 12,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Daftar Item {activePr.nomor_pr} — Pilih Supplier per Barang
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handlePickCheapestAll}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    background: 'var(--primary-bg)',
+                    color: 'var(--primary)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  Pilih Harga Termurah Semua
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {prAssignments.map((row, idx) => {
+                  const offers = supplierItems
+                    .filter((si) => Number(si.variant_id) === row.variant_id)
+                    .sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+                  const chosenOffer = offers.find(
+                    (o) => String(o.id) === row.supplier_item_id
+                  );
+                  const lineSubtotal = chosenOffer
+                    ? row.jumlah * Number(chosenOffer.price || 0)
+                    : 0;
+
+                  return (
+                    <div
+                      key={row.pr_detail_id}
+                      style={{
+                        padding: 12,
+                        borderRadius: 10,
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-color)',
+                        opacity: row.included ? 1 : 0.6,
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={row.included}
+                        disabled={offers.length === 0}
+                        onChange={(e) =>
+                          setPrAssignments((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, included: e.target.checked } : r
+                            )
+                          )
+                        }
+                        title={offers.length === 0 ? 'Belum ada penawaran supplier' : 'Sertakan item ini'}
+                      />
+
+                      <div style={{ flex: '2 1 210px', minWidth: 180 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>
+                          {row.label}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          {row.spesifikasi ? `${row.spesifikasi} • ` : ''}
+                          Satuan: {row.satuan}
+                          {row.catatan ? ` • Catatan: ${row.catatan}` : ''}
+                        </div>
+                      </div>
+
+                      <div style={{ flex: '0 0 88px' }}>
+                        <input
+                          type="number"
+                          min={1}
+                          step="any"
+                          disabled={!row.included}
+                          className="form-control"
+                          value={row.jumlah}
+                          onChange={(e) => {
+                            const next = Math.max(1, Number(e.target.value) || 1);
+                            setPrAssignments((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, jumlah: next } : r))
+                            );
+                          }}
+                          style={{ padding: '7px 8px', borderRadius: 8, fontSize: 12.5 }}
+                        />
+                      </div>
+
+                      <div style={{ flex: '2 1 240px' }}>
+                        {offers.length === 0 ? (
+                          <div style={{ fontSize: 12, color: 'var(--warning)', fontWeight: 600 }}>
+                            Belum ada penawaran supplier
+                          </div>
+                        ) : (
+                          <SearchableSelect
+                            disabled={!row.included}
+                            placeholder="Pilih supplier & harga..."
+                            value={row.supplier_item_id}
+                            onChange={(val) =>
+                              setPrAssignments((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, supplier_item_id: val } : r
+                                )
+                              )
+                            }
+                            options={offers.map((o) => ({
+                              value: String(o.id),
+                              label: `${o.supplier_name} — ${formatRupiah(o.price)}`,
+                            }))}
+                          />
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          flex: '0 0 115px',
+                          textAlign: 'right',
+                          fontSize: 13,
+                          fontWeight: 700,
+                          color: chosenOffer ? 'var(--primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {chosenOffer ? formatRupiah(lineSubtotal) : '-'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Tax & Biaya Lain + Split PO Preview */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 14 }}>
+              <div className="form-group">
+                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                  Pajak (PPN)
+                </label>
+                <StatusSelect
+                  fullWidth
+                  options={taxOptions}
+                  value={pajakPersen}
+                  onChange={(val) => setPajakPersen(val === '12' ? '12' : '11')}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                  Biaya Lain per PO (IDR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  className="form-control"
+                  value={biayaLain}
+                  onChange={(e) => setBiayaLain(e.target.value)}
+                  style={{ borderRadius: 10 }}
+                />
+              </div>
+            </div>
+
+            {splitPoGroups.length > 0 && (
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 12,
+                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border-color)',
+                  marginBottom: 16,
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, color: 'var(--text-primary)' }}>
+                  Ringkasan Split PO Otomatis ({splitPoGroups.length} dokumen PO akan dibuat):
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 10 }}>
+                  {splitPoGroups.map((g, idx) => (
+                    <div
+                      key={g.supplierId}
+                      style={{
+                        padding: 10,
+                        borderRadius: 10,
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-color)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4 }}>
+                        PO #{idx + 1} — {g.supplierName}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        {g.items.length} item • Subtotal: {formatRupiah(g.subtotal)}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        PPN ({pajakPersen}%): {formatRupiah(g.taxAmount)}
+                      </div>
+                      <div style={{ fontWeight: 700, color: 'var(--primary)', marginTop: 2 }}>
+                        Grand Total: {formatRupiah(g.grandTotal)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setFormOpen(false);
+                  onClearPrSource();
+                }}
+                style={{ padding: '10px 14px', borderRadius: 10, background: 'var(--bg-tertiary)', color: 'var(--text-primary)', fontWeight: 600 }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleSavePo(false)}
+                className="btn"
+                style={{ padding: '10px 16px', borderRadius: 10, background: 'var(--primary-bg)', color: 'var(--primary)', fontWeight: 600 }}
+              >
+                Simpan Draft ({splitPoGroups.length} PO)
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleSavePo(true)}
+                className="btn btn-primary"
+                style={{ padding: '10px 18px', borderRadius: 10, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <Send size={15} />
+                Ajukan ke Manajer ({splitPoGroups.length} PO)
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Single-supplier Item Picker */}
         <div
           style={{
             padding: 14,
@@ -712,6 +1194,8 @@ export default function PurchaseOrdersSection({
             Ajukan ke Manajer
           </button>
         </div>
+          </>
+        )}
       </Modal>
 
       {/* Modal Detail PO + 2-Stage Approval Timeline */}
@@ -740,8 +1224,24 @@ export default function PurchaseOrdersSection({
                 <div style={{ fontWeight: 700 }}>{detailPo.supplier_name}</div>
               </div>
               <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Dibuat oleh</div>
-                <div style={{ fontWeight: 600 }}>{detailPo.staff_user_name}</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Dikerjakan / Dibuat oleh</div>
+                <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{detailPo.staff_user_name}</span>
+                  {currentUserId !== undefined && Number(detailPo.staff_user_id) === currentUserId && (
+                    <span
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        background: 'var(--primary-bg)',
+                        color: 'var(--primary)',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Anda
+                    </span>
+                  )}
+                </div>
               </div>
               <div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tanggal PO</div>
@@ -762,13 +1262,7 @@ export default function PurchaseOrdersSection({
                 >
                   {getPoStatusLabel(detailPo.status)}
                 </span>
-              </div>
-              {detailPo.alamat_pengiriman && (
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Alamat Pengiriman</div>
-                  <div>{detailPo.alamat_pengiriman}</div>
-                </div>
-              )}
+              </div>              
               {detailPo.catatan && (
                 <div>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Catatan</div>
@@ -776,7 +1270,6 @@ export default function PurchaseOrdersSection({
                 </div>
               )}
             </div>
-
             {/* 2-Stage Approval Status */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
               {[1, 2].map((stage) => {
@@ -1051,7 +1544,7 @@ export default function PurchaseOrdersSection({
             <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
               <th style={{ padding: '10px 8px' }}>Nomor PO</th>
               <th style={{ padding: '10px 8px' }}>Supplier</th>
-              <th style={{ padding: '10px 8px' }}>Staff</th>
+              <th style={{ padding: '10px 8px' }}>Dikerjakan Oleh</th>
               <th style={{ padding: '10px 8px' }}>Tanggal PO</th>
               <th style={{ padding: '10px 8px' }}>Jml Item</th>
               <th style={{ padding: '10px 8px' }}>Grand Total</th>
@@ -1067,11 +1560,114 @@ export default function PurchaseOrdersSection({
                 </td>
               </tr>
             ) : (
-              filteredList.map((po) => (
+              filteredList.map((po) => {
+                const isOwnPo =
+                  currentUserId !== undefined && Number(po.staff_user_id) === currentUserId;
+                const creatorInitial = (po.staff_user_name || 'S').charAt(0).toUpperCase();
+                const stage1 = po.approvals.find((a) => Number(a.urutan_approval) === 1);
+                const stage2 = po.approvals.find((a) => Number(a.urutan_approval) === 2);
+
+                return (
                 <tr key={po.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
                   <td style={{ padding: '10px 8px', fontWeight: 700 }}>{po.nomor_po}</td>
                   <td style={{ padding: '10px 8px', fontWeight: 600 }}>{po.supplier_name}</td>
-                  <td style={{ padding: '10px 8px' }}>{po.staff_user_name}</td>
+                  <td style={{ padding: '10px 8px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            width: 22,
+                            height: 22,
+                            borderRadius: '50%',
+                            background: 'var(--primary-bg)',
+                            color: 'var(--primary)',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {creatorInitial}
+                        </span>
+                        <span style={{ fontWeight: 600 }}>{po.staff_user_name}</span>
+                        {isOwnPo && (
+                          <span
+                            style={{
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: 'var(--primary-bg)',
+                              color: 'var(--primary)',
+                              fontSize: 10,
+                              fontWeight: 700,
+                            }}
+                          >
+                            Anda
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {stage1 && (
+                          <span
+                            style={{
+                              ...getStatusBadgeStyle(stage1.status_approval),
+                              padding: '1px 7px',
+                              borderRadius: 6,
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                            }}
+                            title="Approval Tahap 1 (Manajer)"
+                          >
+                            Mgr: {stage1.approver_name}
+                          </span>
+                        )}
+                        {stage2 && (
+                          <span
+                            style={{
+                              ...getStatusBadgeStyle(stage2.status_approval),
+                              padding: '1px 7px',
+                              borderRadius: 6,
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                            }}
+                            title="Approval Tahap 2 (Direksi)"
+                          >
+                            Dir: {stage2.approver_name}
+                          </span>
+                        )}
+                        {po.status === 'Pending Manager' && (
+                          <span
+                            style={{
+                              padding: '1px 7px',
+                              borderRadius: 6,
+                              background: 'var(--bg-tertiary)',
+                              color: 'var(--text-muted)',
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                            }}
+                          >
+                            Giliran: Manajer
+                          </span>
+                        )}
+                        {po.status === 'Pending Director' && (
+                          <span
+                            style={{
+                              padding: '1px 7px',
+                              borderRadius: 6,
+                              background: 'var(--bg-tertiary)',
+                              color: 'var(--text-muted)',
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                            }}
+                          >
+                            Giliran: Direksi
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </td>
                   <td style={{ padding: '10px 8px' }}>{formatDateShort(po.tanggal_po)}</td>
                   <td style={{ padding: '10px 8px' }}>{po.items.length} item</td>
                   <td style={{ padding: '10px 8px', fontWeight: 700 }}>{formatRupiah(po.grand_total)}</td>
@@ -1156,7 +1752,8 @@ export default function PurchaseOrdersSection({
                     )}
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
           </table>
