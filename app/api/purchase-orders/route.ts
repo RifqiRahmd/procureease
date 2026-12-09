@@ -18,20 +18,30 @@ export async function GET() {
             `SELECT
                po.*,
                s.supplier_name,
-               u.name AS staff_user_name
+               u.name AS staff_user_name,
+               pr.nomor_pr AS pr_nomor,
+               cu.currency_code,
+               cu.currency_symbol
              FROM purchase_orders po
              JOIN suppliers s ON po.supplier_id = s.id
              JOIN users u ON po.staff_user_id = u.id
+             LEFT JOIN purchase_requests pr ON po.pr_id = pr.id
+             LEFT JOIN currencies cu ON COALESCE(po.currency_id, 1) = cu.id
              ORDER BY po.id DESC`
           )
         : await pool.query(
             `SELECT
                po.*,
                s.supplier_name,
-               u.name AS staff_user_name
+               u.name AS staff_user_name,
+               pr.nomor_pr AS pr_nomor,
+               cu.currency_code,
+               cu.currency_symbol
              FROM purchase_orders po
              JOIN suppliers s ON po.supplier_id = s.id
              JOIN users u ON po.staff_user_id = u.id
+             LEFT JOIN purchase_requests pr ON po.pr_id = pr.id
+             LEFT JOIN currencies cu ON COALESCE(po.currency_id, 1) = cu.id
              WHERE po.status <> 'Draft'
              ORDER BY po.id DESC`
           );
@@ -164,6 +174,8 @@ export async function POST(req: Request) {
 
     const created = await createSinglePoInTx(client, {
       nomor_po: body.nomor_po,
+      pr_id: body.pr_id ? Number(body.pr_id) : null,
+      currency_id: body.currency_id ? Number(body.currency_id) : null,
       supplier_id: supplierId,
       staff_user_id: userId,
       tanggal_po: body.tanggal_po,
@@ -183,7 +195,9 @@ export async function POST(req: Request) {
     await client.query('ROLLBACK');
     if (
       err instanceof Error &&
-      (err.message.includes('tidak valid untuk supplier') || err.message.includes('Tarif pajak'))
+      (err.message.includes('tidak valid untuk supplier') ||
+        err.message.includes('Tarif pajak') ||
+        err.message.includes('mata uang yang sama'))
     ) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }

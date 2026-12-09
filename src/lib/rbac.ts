@@ -4,6 +4,7 @@ import { authOptions } from '@/src/lib/auth';
 
 export const STAFF_UP_ROLES = ['staff', 'manager', 'director'] as const;
 export const PR_ACCESS_ROLES = ['warehouse', 'staff', 'manager', 'director'] as const;
+export const RFQ_ACCESS_ROLES = ['user', 'warehouse', 'staff', 'manager', 'director'] as const;
 export const PO_VIEW_ROLES = ['staff', 'manager', 'director'] as const;
 export const PO_APPROVE_ROLES = ['manager', 'director'] as const;
 

@@ -2,20 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import { formatCurrency } from './procurementUtils';
 import type { SupplierItem } from '../types';
 
 interface SupplierPriceDropdownProps {
   offers: SupplierItem[];
   selectedOfferId: number;
   onSelect: (offerId: number) => void;
-  formatRupiah: (val: string | number) => string;
 }
 
 export default function SupplierPriceDropdown({
   offers,
   selectedOfferId,
   onSelect,
-  formatRupiah,
 }: SupplierPriceDropdownProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -31,7 +30,8 @@ export default function SupplierPriceDropdown({
 
   const prices = offers.map((o) => Number(o.price || 0));
   const lowestPrice = Math.min(...prices);
-  const hasPriceDiff = offers.length > 1 && Math.max(...prices) > lowestPrice;
+  const sameCurrency = new Set(offers.map((o) => o.currency_code || 'IDR')).size === 1;
+  const hasPriceDiff = sameCurrency && offers.length > 1 && Math.max(...prices) > lowestPrice;
 
   useEffect(() => {
     if (!open) return;
@@ -116,7 +116,7 @@ export default function SupplierPriceDropdown({
         }}
         title="Lihat daftar harga tiap supplier"
       >
-        <span>{formatRupiah(activeOffer.price)}</span>
+        <span>{formatCurrency(activeOffer.price, activeOffer.currency_code, activeOffer.currency_symbol)}</span>
         {offers.length > 1 && (
           <span
             style={{
@@ -224,7 +224,9 @@ export default function SupplierPriceDropdown({
                     )}
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <span style={{ fontWeight: 700 }}>{formatRupiah(offer.price)}</span>
+                    <span style={{ fontWeight: 700 }}>
+                      {formatCurrency(offer.price, offer.currency_code, offer.currency_symbol)}
+                    </span>
                     {isSelected && <Check size={14} />}
                   </span>
                 </button>

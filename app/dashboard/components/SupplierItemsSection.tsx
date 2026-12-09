@@ -1,16 +1,18 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { History, Pencil, Plus, RotateCcw, Search, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
 import Modal from './Modal';
 import SearchableSelect from './SearchableSelect';
 import SupplierPriceDropdown from './SupplierPriceDropdown';
-import type { ItemVariant, Supplier, SupplierItem } from '../types';
+import { formatCurrency, formatDateTime } from './procurementUtils';
+import type { Currency, ItemVariant, Supplier, SupplierItem, SupplierItemPriceHistory } from '../types';
 
 interface SupplierItemsSectionProps {
   supplierItems: SupplierItem[];
   variants: ItemVariant[];
   suppliers: Supplier[];
+  currencies: Currency[];
   canManage: boolean;
   onRefresh: () => Promise<void>;
   onAddToRequest?: (row: SupplierItem) => void;
@@ -20,13 +22,16 @@ interface SupplierItemsSectionProps {
 const emptyForm = {
   variant_id: '',
   supplier_id: '',
+  currency_id: '1',
   price: '0',
+  keterangan: '',
 };
 
 export default function SupplierItemsSection({
   supplierItems,
   variants,
   suppliers,
+  currencies,
   canManage,
   onRefresh,
   onAddToRequest,
@@ -43,6 +48,11 @@ export default function SupplierItemsSection({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [selectedOfferByVariant, setSelectedOfferByVariant] = useState<Record<number, number>>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historyRows, setHistoryRows] = useState<SupplierItemPriceHistory[]>([]);
+  const [historyTitle, setHistoryTitle] = useState('Riwayat Perubahan Harga');
 
   const categoryOptions = useMemo(() => {
     const unique = Array.from(new Set(supplierItems.map((r) => r.category_name))).sort((a, b) =>
@@ -197,7 +207,9 @@ export default function SupplierItemsSection({
         body: JSON.stringify({
           variant_id: Number(form.variant_id),
           supplier_id: Number(form.supplier_id),
+          currency_id: Number(form.currency_id || 1),
           price: Number(form.price),
+          ...(editingId && form.keterangan.trim() ? { keterangan: form.keterangan.trim() } : {}),
         }),
       });
       const json = await res.json();
@@ -221,10 +233,34 @@ export default function SupplierItemsSection({
     setForm({
       variant_id: String(row.variant_id),
       supplier_id: String(row.supplier_id),
+      currency_id: String(row.currency_id || 1),
       price: String(row.price),
+      keterangan: '',
     });
     setError('');
     setModalOpen(true);
+  };
+
+  const openHistoryModal = async (variantId?: number, label?: string) => {
+    setHistoryTitle(label ? `Riwayat Harga: ${label}` : 'Riwayat Perubahan Harga Semua Barang');
+    setHistoryError('');
+    setHistoryRows([]);
+    setHistoryLoading(true);
+    setHistoryOpen(true);
+    try {
+      const qs = variantId ? `?variant_id=${variantId}` : '';
+      const res = await fetch(`/api/price-history${qs}`);
+      const json = await res.json();
+      if (!res.ok) {
+        setHistoryError(json.error || 'Gagal memuat riwayat harga');
+        return;
+      }
+      setHistoryRows(json.data ?? []);
+    } catch {
+      setHistoryError('Terjadi kesalahan jaringan');
+    } finally {
+      setHistoryLoading(false);
+    }
   };
 
   const handleDelete = async (id: number) => {
@@ -239,10 +275,16 @@ export default function SupplierItemsSection({
     await onRefresh();
   };
 
-  const formatRupiah = (val: string | number) =>
-    new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(
-      Number(val || 0)
-    );
+  const selectedCurrency =
+    currencies.find((c) => Number(c.id) === Number(form.currency_id || 1)) ?? null;
+
+  const currencyOptions =
+    currencies.length > 0
+      ? currencies.map((c) => ({
+          value: String(c.id),
+          label: `${c.currency_code} — ${c.currency_name}${c.currency_symbol ? ` (${c.currency_symbol})` : ''}`,
+        }))
+      : [{ value: '1', label: 'IDR — Rupiah Indonesia (Rp)' }];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -285,19 +327,47 @@ export default function SupplierItemsSection({
               }))}
             />
           </div>
-          <div className="form-group">
-            <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Harga (IDR) *</label>
-            <input
-              type="number"
-              min={0}
-              step="0.01"
-              required
-              className="form-control"
-              value={form.price}
-              onChange={(e) => setForm({ ...form, price: e.target.value })}
-              style={{ borderRadius: 10 }}
-            />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="form-group">
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Mata Uang *</label>
+              <SearchableSelect
+                required
+                allowClear={false}
+                placeholder="Pilih mata uang..."
+                value={form.currency_id}
+                onChange={(val) => setForm({ ...form, currency_id: val })}
+                options={currencyOptions}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                Harga ({selectedCurrency?.currency_code || 'IDR'}) *
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                required
+                className="form-control"
+                value={form.price}
+                onChange={(e) => setForm({ ...form, price: e.target.value })}
+                style={{ borderRadius: 10 }}
+              />
+            </div>
           </div>
+          {editingId !== null && (
+            <div className="form-group">
+              <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>Keterangan Perubahan</label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="Opsional, misal: Penyesuaian harga supplier kuartal ini"
+                value={form.keterangan}
+                onChange={(e) => setForm({ ...form, keterangan: e.target.value })}
+                style={{ borderRadius: 10 }}
+              />
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
             <button
               type="button"
@@ -320,6 +390,90 @@ export default function SupplierItemsSection({
         </form>
       </Modal>
 
+      <Modal
+        open={canManage && historyOpen}
+        title={historyTitle}
+        onClose={() => setHistoryOpen(false)}
+        maxWidth={860}
+      >
+        {historyError ? (
+          <div style={{ padding: '12px 14px', borderRadius: 8, background: 'var(--danger-bg)', color: 'var(--danger)', fontSize: 13 }}>
+            {historyError}
+          </div>
+        ) : historyLoading ? (
+          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            Memuat riwayat perubahan harga...
+          </div>
+        ) : historyRows.length === 0 ? (
+          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            Belum ada riwayat perubahan harga tercatat.
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto', maxHeight: 460 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-muted)' }}>
+                  <th style={{ padding: '8px 8px' }}>Tanggal</th>
+                  <th style={{ padding: '8px 8px' }}>Barang &amp; Variasi</th>
+                  <th style={{ padding: '8px 8px' }}>Supplier</th>
+                  <th style={{ padding: '8px 8px', textAlign: 'right' }}>Harga Lama</th>
+                  <th style={{ padding: '8px 8px', textAlign: 'right' }}>Harga Baru</th>
+                  <th style={{ padding: '8px 8px' }}>Keterangan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyRows.map((h) => {
+                  const oldCode = h.old_currency_code || h.new_currency_code || 'IDR';
+                  const oldSymbol = h.old_currency_symbol || h.new_currency_symbol || 'Rp';
+                  const newCode = h.new_currency_code || 'IDR';
+                  const newSymbol = h.new_currency_symbol || 'Rp';
+                  const sameCur = oldCode === newCode;
+                  const oldVal = Number(h.harga_sebelumnya ?? 0);
+                  const newVal = Number(h.harga_baru ?? 0);
+                  const isUp = sameCur && newVal > oldVal;
+                  const isDown = sameCur && newVal < oldVal;
+
+                  return (
+                    <tr key={h.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                      <td style={{ padding: '8px 8px', whiteSpace: 'nowrap', color: 'var(--text-muted)' }}>
+                        {formatDateTime(h.tanggal_perubahan)}
+                      </td>
+                      <td style={{ padding: '8px 8px' }}>
+                        <div style={{ fontWeight: 600 }}>{h.item_name}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {h.type_name} ({h.brand_name})
+                        </div>
+                      </td>
+                      <td style={{ padding: '8px 8px' }}>{h.supplier_name}</td>
+                      <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-muted)' }}>
+                        {h.harga_sebelumnya !== null ? formatCurrency(h.harga_sebelumnya, oldCode, oldSymbol) : '-'}
+                      </td>
+                      <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            color: isUp ? 'var(--danger)' : isDown ? 'var(--success)' : 'var(--text-primary)',
+                          }}
+                        >
+                          {formatCurrency(h.harga_baru, newCode, newSymbol)}
+                          {isUp && <TrendingUp size={13} />}
+                          {isDown && <TrendingDown size={13} />}
+                        </span>
+                      </td>
+                      <td style={{ padding: '8px 8px', color: 'var(--text-secondary)' }}>
+                        {h.keterangan || '-'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
+
       <div className="card" style={{ padding: 24 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
           <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
@@ -338,15 +492,37 @@ export default function SupplierItemsSection({
               />
             </div>
             {canManage && (
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="btn btn-primary"
-                style={{ padding: '10px 16px', borderRadius: 10, fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
-              >
-                <Plus size={16} />
-                Tambah Produk
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openHistoryModal()}
+                  className="btn"
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    fontWeight: 600,
+                    fontSize: 13,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    background: 'var(--bg-secondary)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                >
+                  <History size={15} />
+                  Riwayat Harga
+                </button>
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="btn btn-primary"
+                  style={{ padding: '10px 16px', borderRadius: 10, fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Plus size={16} />
+                  Tambah Produk
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -505,10 +681,13 @@ export default function SupplierItemsSection({
                             onSelect={(offerId) =>
                               setSelectedOfferByVariant((prev) => ({ ...prev, [variantId]: offerId }))
                             }
-                            formatRupiah={formatRupiah}
                           />
                         ) : (
-                          formatRupiah(representative.price)
+                          formatCurrency(
+                            representative.price,
+                            representative.currency_code,
+                            representative.currency_symbol
+                          )
                         )}
                       </td>
                       {canManage && (
@@ -516,6 +695,20 @@ export default function SupplierItemsSection({
                       )}
                       {canManage ? (
                         <td style={{ padding: '10px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              openHistoryModal(
+                                variantId,
+                                `${representative.item_name} — ${representative.type_name} (${representative.brand_name})`
+                              )
+                            }
+                            style={{ padding: 6, marginRight: 6, borderRadius: 8, background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
+                            title="Riwayat perubahan harga barang ini"
+                          >
+                            <History size={14} />
+                          </button>
                           <button
                             type="button"
                             className="btn"

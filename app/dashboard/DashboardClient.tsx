@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardList,
+  FileSearch,
   FileText,
   Layers,
   Package,
@@ -16,11 +17,13 @@ import SupplierItemsSection from './components/SupplierItemsSection';
 import PurchaseRequestSection from './components/PurchaseRequestSection';
 import PurchaseRequestsSection from './components/PurchaseRequestsSection';
 import PurchaseOrdersSection from './components/PurchaseOrdersSection';
+import RfqSection from './components/RfqSection';
 import VariantsSection from './components/VariantsSection';
 import SuppliersSection from './components/SuppliersSection';
 import type {
   Brand,
   Category,
+  Currency,
   Item,
   ItemType,
   ItemVariant,
@@ -28,12 +31,13 @@ import type {
   PurchaseRequest,
   RequestItemEntry,
   RequestMetadata,
+  Rfq,
   Supplier,
   SupplierItem,
   Unit,
 } from './types';
 
-type TabId = 'produk' | 'permintaan' | 'pr' | 'po' | 'variasi' | 'supplier';
+type TabId = 'produk' | 'permintaan' | 'rfq' | 'pr' | 'po' | 'variasi' | 'supplier';
 
 interface DashboardClientProps {
   user: {
@@ -64,8 +68,10 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
   const [brands, setBrands] = useState<Brand[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [currencies, setCurrencies] = useState<Currency[]>([]);
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [rfqs, setRfqs] = useState<Rfq[]>([]);
   const [prSourceForPo, setPrSourceForPo] = useState<PurchaseRequest | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -167,6 +173,15 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
         badge: requestItems.length > 0 ? requestItems.length : undefined,
       });
     }
+    const submittedRfqCount = isStaff
+      ? rfqs.filter((r) => r.status === 'Submitted').length
+      : 0;
+    procurementItems.push({
+      id: 'rfq',
+      label: 'RFQ',
+      icon: FileSearch,
+      badge: submittedRfqCount > 0 ? submittedRfqCount : undefined,
+    });
     if (hasPrAccess) {
       const pendingPrCount = isStaff
         ? purchaseRequests.filter((p) => p.status === 'Submitted').length
@@ -215,6 +230,7 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
     isManager,
     isDirector,
     requestItems.length,
+    rfqs,
     purchaseRequests,
     purchaseOrders,
   ]);
@@ -266,6 +282,8 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
             specification: row.specification || '',
             unit_label: row.unit_symbol || row.unit_name,
             estimated_price: Number(row.price || 0),
+            currency_code: row.currency_code || 'IDR',
+            currency_symbol: row.currency_symbol || 'Rp',
             qty: 1,
             notes: '',
           },
@@ -280,9 +298,15 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
   const refreshData = useCallback(async () => {
     setLoading(true);
     try {
-      const siRes = await fetch('/api/supplier-items');
+      const [siRes, rfqRes] = await Promise.all([
+        fetch('/api/supplier-items'),
+        fetch('/api/rfqs'),
+      ]);
       if (siRes.ok) {
         setSupplierItems((await siRes.json()).data ?? []);
+      }
+      if (rfqRes.ok) {
+        setRfqs((await rfqRes.json()).data ?? []);
       }
 
       if (hasPrAccess) {
@@ -295,13 +319,14 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
       }
 
       if (canManage) {
-        const [itemRes, typeRes, catRes, brandRes, unitRes, supRes, poRes] = await Promise.all([
+        const [itemRes, typeRes, catRes, brandRes, unitRes, supRes, curRes, poRes] = await Promise.all([
           fetch('/api/items'),
           fetch('/api/item-types'),
           fetch('/api/categories'),
           fetch('/api/brands'),
           fetch('/api/units'),
           fetch('/api/suppliers'),
+          fetch('/api/currencies'),
           fetch('/api/purchase-orders'),
         ]);
         if (itemRes.ok) setItems((await itemRes.json()).data ?? []);
@@ -310,6 +335,7 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
         if (brandRes.ok) setBrands((await brandRes.json()).data ?? []);
         if (unitRes.ok) setUnits((await unitRes.json()).data ?? []);
         if (supRes.ok) setSuppliers((await supRes.json()).data ?? []);
+        if (curRes.ok) setCurrencies((await curRes.json()).data ?? []);
         if (poRes.ok) setPurchaseOrders((await poRes.json()).data ?? []);
       }
     } finally {
@@ -347,6 +373,7 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
                 supplierItems={supplierItems}
                 variants={variants}
                 suppliers={suppliers}
+                currencies={currencies}
                 canManage={canManage}
                 onRefresh={refreshData}
                 onAddToRequest={isUser ? handleQuickAddToRequest : undefined}
@@ -362,6 +389,21 @@ export default function DashboardClient({ user, canManage }: DashboardClientProp
                 onChangeItems={setRequestItems}
                 onChangeMeta={setRequestMeta}
                 onNotify={(msg) => showSnackbar(msg)}
+              />
+            )}
+
+            {activeTab === 'rfq' && (
+              <RfqSection
+                role={role}
+                currentUserId={user.id ? Number(user.id) : undefined}
+                rfqs={rfqs}
+                variants={variants}
+                supplierItems={supplierItems}
+                suppliers={suppliers}
+                currencies={currencies}
+                onRefresh={refreshData}
+                onNotify={(msg) => showSnackbar(msg)}
+                onGoToPo={isStaff ? () => setActiveTab('po') : undefined}
               />
             )}
 

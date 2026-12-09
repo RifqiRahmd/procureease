@@ -69,7 +69,8 @@ export async function PUT(
     }
 
     await client.query('DELETE FROM purchase_order_details WHERE po_id = $1', [poId]);
-    const subtotal = await insertPoDetails(client, poId, supplierId, items);
+    const { subtotal, currencyId } = await insertPoDetails(client, poId, supplierId, items);
+    const resolvedCurrencyId = body.currency_id ? Number(body.currency_id) : currencyId;
     const { pajak: computedPajak, grandTotal } = computePoTaxAndTotal(
       subtotal,
       biayaLain,
@@ -91,8 +92,9 @@ export async function PUT(
            grand_total = $10,
            status = $11,
            submitted_at = COALESCE(submitted_at, $12),
+           currency_id = $13,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $13`,
+       WHERE id = $14`,
       [
         String(body.nomor_po ?? '').trim(),
         supplierId,
@@ -106,6 +108,7 @@ export async function PUT(
         grandTotal,
         nextStatus,
         submit ? new Date() : null,
+        resolvedCurrencyId,
         poId,
       ]
     );
@@ -130,7 +133,9 @@ export async function PUT(
     await client.query('ROLLBACK');
     if (
       err instanceof Error &&
-      (err.message.includes('tidak valid untuk supplier') || err.message.includes('Tarif pajak'))
+      (err.message.includes('tidak valid untuk supplier') ||
+        err.message.includes('Tarif pajak') ||
+        err.message.includes('mata uang yang sama'))
     ) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }

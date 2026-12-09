@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, X } from 'lucide-react';
 
 export interface SelectOption {
@@ -29,14 +30,55 @@ export default function SearchableSelect({
 }: SearchableSelectProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [menuPos, setMenuPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({ top: 0, left: 0, width: 240, maxHeight: 220 });
 
   const selectedOption = options.find((opt) => opt.value === value);
 
+  const updateMenuPosition = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 8);
+    const spaceAbove = Math.max(0, rect.top - 8);
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const width = Math.max(180, rect.width);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const maxHeight = Math.min(220, Math.max(110, openUpward ? spaceAbove : spaceBelow));
+
+    if (openUpward) {
+      setMenuPos({
+        bottom: window.innerHeight - rect.top + 4,
+        left,
+        width,
+        maxHeight,
+      });
+    } else {
+      setMenuPos({
+        top: rect.bottom + 4,
+        left,
+        width,
+        maxHeight,
+      });
+    }
+  }, []);
+
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
         setQuery('');
       }
@@ -44,6 +86,25 @@ export default function SearchableSelect({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const handleScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      updateMenuPosition();
+    };
+    const handleResize = () => updateMenuPosition();
+
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [open, updateMenuPosition]);
 
   const filtered = options.filter((opt) =>
     opt.label.toLowerCase().includes(query.trim().toLowerCase())
@@ -86,13 +147,17 @@ export default function SearchableSelect({
           value={open && !disabled ? query : selectedOption?.label ?? ''}
           onFocus={() => {
             if (disabled) return;
+            updateMenuPosition();
             setOpen(true);
             setQuery('');
           }}
           onChange={(e) => {
             if (disabled) return;
             setQuery(e.target.value);
-            if (!open) setOpen(true);
+            if (!open) {
+              updateMenuPosition();
+              setOpen(true);
+            }
           }}
           onKeyDown={(e) => {
             if (disabled) return;
@@ -121,6 +186,7 @@ export default function SearchableSelect({
               e.stopPropagation();
               onChange('');
               setQuery('');
+              updateMenuPosition();
               setOpen(true);
               inputRef.current?.focus();
             }}
@@ -147,11 +213,12 @@ export default function SearchableSelect({
           onClick={() => {
             if (disabled) return;
             const next = !open;
-            setOpen(next);
             if (next) {
+              updateMenuPosition();
               setQuery('');
               inputRef.current?.focus();
             }
+            setOpen(next);
           }}
           style={{
             position: 'absolute',
@@ -171,63 +238,69 @@ export default function SearchableSelect({
         </button>
       </div>
 
-      {open && !disabled && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 'calc(100% + 4px)',
-            left: 0,
-            right: 0,
-            zIndex: 60,
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 10,
-            boxShadow: 'var(--shadow-lg)',
-            maxHeight: 220,
-            overflowY: 'auto',
-            padding: 4,
-          }}
-        >
-          {filtered.length === 0 ? (
-            <div style={{ padding: '10px 12px', fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
-              Tidak ada hasil cocok
-            </div>
-          ) : (
-            filtered.map((opt) => {
-              const isSelected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleSelect(opt.value);
-                  }}
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: isSelected ? 'var(--primary-bg)' : 'transparent',
-                    color: isSelected ? 'var(--primary)' : 'var(--text-primary)',
-                    fontWeight: isSelected ? 600 : 400,
-                    fontSize: 13,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span>{opt.label}</span>
-                  {isSelected && <Check size={14} />}
-                </button>
-              );
-            })
-          )}
-        </div>
-      )}
+      {typeof document !== 'undefined' &&
+        open &&
+        !disabled &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              top: menuPos.top,
+              bottom: menuPos.bottom,
+              left: menuPos.left,
+              width: menuPos.width,
+              zIndex: 90,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-color)',
+              borderRadius: 10,
+              boxShadow: 'var(--shadow-lg)',
+              maxHeight: menuPos.maxHeight,
+              overflowY: 'auto',
+              padding: 4,
+            }}
+          >
+            {filtered.length === 0 ? (
+              <div style={{ padding: '10px 12px', fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
+                Tidak ada hasil cocok
+              </div>
+            ) : (
+              filtered.map((opt) => {
+                const isSelected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelect(opt.value);
+                    }}
+                    style={{
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: 'none',
+                      background: isSelected ? 'var(--primary-bg)' : 'transparent',
+                      color: isSelected ? 'var(--primary)' : 'var(--text-primary)',
+                      fontWeight: isSelected ? 600 : 400,
+                      fontSize: 13,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    {isSelected && <Check size={14} />}
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

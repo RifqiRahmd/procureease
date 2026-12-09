@@ -1,11 +1,31 @@
 import type React from 'react';
 
+export function formatCurrency(
+  val: string | number,
+  currencyCode?: string | null,
+  currencySymbol?: string | null
+): string {
+  const num = Number(val || 0);
+  const code = (currencyCode || 'IDR').trim().toUpperCase();
+  const isZeroDecimal = code === 'IDR' || code === 'JPY';
+  try {
+    return new Intl.NumberFormat('id-ID', {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: isZeroDecimal ? 0 : 2,
+      maximumFractionDigits: isZeroDecimal ? 0 : 2,
+    }).format(num);
+  } catch {
+    const prefix = currencySymbol || code;
+    return `${prefix} ${num.toLocaleString('id-ID', {
+      minimumFractionDigits: isZeroDecimal ? 0 : 2,
+      maximumFractionDigits: isZeroDecimal ? 0 : 2,
+    })}`;
+  }
+}
+
 export function formatRupiah(val: string | number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(Number(val || 0));
+  return formatCurrency(val, 'IDR', 'Rp');
 }
 
 export function formatDateShort(dateStr?: string | null): string {
@@ -36,14 +56,24 @@ export function getStatusBadgeStyle(status: string): React.CSSProperties {
   switch (status) {
     case 'Approved':
     case 'Selesai':
+    case 'Completed':
+    case 'Selected':
       return { background: 'var(--success-bg)', color: 'var(--success)' };
     case 'Rejected':
     case 'Ditolak':
+    case 'Declined':
+    case 'Cancelled':
       return { background: 'var(--danger-bg)', color: 'var(--danger)' };
     case 'Pending Manager':
     case 'Pending Director':
     case 'Submitted':
     case 'Diproses':
+    case 'Sent to Supplier':
+    case 'Sent':
+    case 'Pending':
+    case 'Quotation Received':
+    case 'Quoted':
+    case 'Received':
       return { background: 'var(--warning-bg)', color: 'var(--warning)' };
     default:
       return { background: 'var(--bg-tertiary)', color: 'var(--text-muted)' };
@@ -60,6 +90,27 @@ export function getPoStatusLabel(status: string): string {
       return 'Disetujui';
     case 'Rejected':
       return 'Ditolak';
+    default:
+      return status;
+  }
+}
+
+export function getRfqStatusLabel(status: string): string {
+  switch (status) {
+    case 'Draft':
+      return 'Draft';
+    case 'Submitted':
+      return 'Diajukan';
+    case 'Sent to Supplier':
+      return 'Dikirim ke Supplier';
+    case 'Quotation Received':
+      return 'Penawaran Diterima';
+    case 'Completed':
+      return 'Selesai';
+    case 'Rejected':
+      return 'Ditolak';
+    case 'Cancelled':
+      return 'Dibatalkan';
     default:
       return status;
   }

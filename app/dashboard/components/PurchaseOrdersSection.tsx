@@ -15,9 +15,9 @@ import Modal from './Modal';
 import SearchableSelect from './SearchableSelect';
 import StatusSelect, { type StatusOption } from './StatusSelect';
 import {
+  formatCurrency,
   formatDateShort,
   formatDateTime,
-  formatRupiah,
   getPoStatusLabel,
   getStatusBadgeStyle,
 } from './procurementUtils';
@@ -41,6 +41,9 @@ interface DraftPoItem {
   variant_id: number;
   label: string;
   satuan: string;
+  currency_id: number;
+  currency_code: string;
+  currency_symbol: string | null;
   harga_satuan: number;
   jumlah: number;
   catatan: string;
@@ -185,10 +188,13 @@ export default function PurchaseOrdersSection({
     const taxRate = Number(pajakPersen) / 100;
     const extraCost = Math.max(0, Number(biayaLain) || 0);
     const groupMap = new Map<
-      number,
+      string,
       {
         supplierId: number;
         supplierName: string;
+        currencyId: number;
+        currencyCode: string;
+        currencySymbol: string | null;
         items: Array<{
           supplier_item_id: number;
           label: string;
@@ -206,9 +212,17 @@ export default function PurchaseOrdersSection({
       if (!offer) continue;
 
       const sid = Number(offer.supplier_id);
-      const entry = groupMap.get(sid) ?? {
+      const cid = Number(offer.currency_id || 1);
+      const code = offer.currency_code || 'IDR';
+      const symbol = offer.currency_symbol ?? (code === 'IDR' ? 'Rp' : null);
+      const groupKey = `${sid}-${cid}`;
+
+      const entry = groupMap.get(groupKey) ?? {
         supplierId: sid,
         supplierName: offer.supplier_name,
+        currencyId: cid,
+        currencyCode: code,
+        currencySymbol: symbol,
         items: [],
       };
       entry.items.push({
@@ -219,7 +233,7 @@ export default function PurchaseOrdersSection({
         harga_satuan: Number(offer.price || 0),
         catatan: row.catatan,
       });
-      groupMap.set(sid, entry);
+      groupMap.set(groupKey, entry);
     }
 
     return Array.from(groupMap.values()).map((g) => {
@@ -300,12 +314,18 @@ export default function PurchaseOrdersSection({
         : '11';
     setPajakPersen(inferredTaxRate);
     setBiayaLain(String(po.biaya_lain ?? 0));
+    const poCurrencyId = Number(po.currency_id || 1);
+    const poCurrencyCode = po.currency_code || 'IDR';
+    const poCurrencySymbol = po.currency_symbol ?? (poCurrencyCode === 'IDR' ? 'Rp' : null);
     setDraftItems(
       po.items.map((it) => ({
         supplier_item_id: Number(it.supplier_item_id),
         variant_id: Number(it.variant_id),
         label: `${it.item_name} — ${it.type_name} (${it.brand_name})`,
         satuan: it.satuan || '-',
+        currency_id: poCurrencyId,
+        currency_code: poCurrencyCode,
+        currency_symbol: poCurrencySymbol,
         harga_satuan: Number(it.harga_satuan),
         jumlah: Number(it.jumlah),
         catatan: it.catatan ?? '',
@@ -369,6 +389,13 @@ export default function PurchaseOrdersSection({
     const offer = supplierProducts.find((s) => Number(s.id) === siId);
     if (!offer) return;
 
+    const offerCurrencyId = Number(offer.currency_id || 1);
+    if (draftItems.length > 0 && Number(draftItems[0].currency_id) !== offerCurrencyId) {
+      setError('Semua item dalam satu PO harus menggunakan mata uang yang sama.');
+      return;
+    }
+
+    setError('');
     const offerId = Number(offer.id);
     const qty = Math.max(1, Number(pickQty) || 1);
     const note = pickNote.trim();
@@ -388,6 +415,9 @@ export default function PurchaseOrdersSection({
           variant_id: Number(offer.variant_id),
           label: `${offer.item_name} — ${offer.type_name} (${offer.brand_name})`,
           satuan,
+          currency_id: offerCurrencyId,
+          currency_code: offer.currency_code || 'IDR',
+          currency_symbol: offer.currency_symbol ?? null,
           harga_satuan: Number(offer.price || 0),
           jumlah: qty,
           catatan: note,
@@ -578,6 +608,9 @@ export default function PurchaseOrdersSection({
   const draftSubtotal = draftItems.reduce((sum, it) => sum + it.jumlah * it.harga_satuan, 0);
   const draftTaxAmount = Math.round(draftSubtotal * (Number(pajakPersen) / 100) * 100) / 100;
   const draftGrandTotal = draftSubtotal + draftTaxAmount + Math.max(0, Number(biayaLain) || 0);
+  const draftCurrencyCode = draftItems[0]?.currency_code || 'IDR';
+  const draftCurrencySymbol =
+    draftItems[0]?.currency_symbol ?? (draftCurrencyCode === 'IDR' ? 'Rp' : null);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -841,7 +874,7 @@ export default function PurchaseOrdersSection({
                             }
                             options={offers.map((o) => ({
                               value: String(o.id),
-                              label: `${o.supplier_name} — ${formatRupiah(o.price)}`,
+                              label: `${o.supplier_name} — ${formatCurrency(o.price, o.currency_code, o.currency_symbol)}`,
                             }))}
                           />
                         )}
@@ -856,7 +889,13 @@ export default function PurchaseOrdersSection({
                           color: chosenOffer ? 'var(--primary)' : 'var(--text-muted)',
                         }}
                       >
-                        {chosenOffer ? formatRupiah(lineSubtotal) : '-'}
+                        {chosenOffer
+                          ? formatCurrency(
+                              lineSubtotal,
+                              chosenOffer.currency_code,
+                              chosenOffer.currency_symbol
+                            )
+                          : '-'}
                       </div>
                     </div>
                   );
@@ -879,7 +918,7 @@ export default function PurchaseOrdersSection({
               </div>
               <div className="form-group">
                 <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Biaya Lain per PO (IDR)
+                  Biaya Lain per PO
                 </label>
                 <input
                   type="number"
@@ -908,7 +947,7 @@ export default function PurchaseOrdersSection({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 10 }}>
                   {splitPoGroups.map((g, idx) => (
                     <div
-                      key={g.supplierId}
+                      key={`${g.supplierId}-${g.currencyId}`}
                       style={{
                         padding: 10,
                         borderRadius: 10,
@@ -918,16 +957,16 @@ export default function PurchaseOrdersSection({
                       }}
                     >
                       <div style={{ fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4 }}>
-                        PO #{idx + 1} — {g.supplierName}
+                        PO #{idx + 1} — {g.supplierName} ({g.currencyCode})
                       </div>
                       <div style={{ color: 'var(--text-muted)' }}>
-                        {g.items.length} item • Subtotal: {formatRupiah(g.subtotal)}
+                        {g.items.length} item • Subtotal: {formatCurrency(g.subtotal, g.currencyCode, g.currencySymbol)}
                       </div>
                       <div style={{ color: 'var(--text-muted)' }}>
-                        PPN ({pajakPersen}%): {formatRupiah(g.taxAmount)}
+                        PPN ({pajakPersen}%): {formatCurrency(g.taxAmount, g.currencyCode, g.currencySymbol)}
                       </div>
                       <div style={{ fontWeight: 700, color: 'var(--primary)', marginTop: 2 }}>
-                        Grand Total: {formatRupiah(g.grandTotal)}
+                        Grand Total: {formatCurrency(g.grandTotal, g.currencyCode, g.currencySymbol)}
                       </div>
                     </div>
                   ))}
@@ -995,7 +1034,7 @@ export default function PurchaseOrdersSection({
                 onChange={setPickSupplierItemId}
                 options={supplierProducts.map((sp) => ({
                   value: String(sp.id),
-                  label: `${sp.item_name} — ${sp.type_name} (${sp.brand_name}) [${sp.unit_symbol || sp.unit_name}] — ${formatRupiah(sp.price)}`,
+                  label: `${sp.item_name} — ${sp.type_name} (${sp.brand_name}) [${sp.unit_symbol || sp.unit_name}] — ${formatCurrency(sp.price, sp.currency_code, sp.currency_symbol)}`,
                 }))}
               />
             </div>
@@ -1090,9 +1129,11 @@ export default function PurchaseOrdersSection({
                       />
                     </td>
                     <td style={{ padding: '8px' }}>{it.satuan}</td>
-                    <td style={{ padding: '8px' }}>{formatRupiah(it.harga_satuan)}</td>
+                    <td style={{ padding: '8px' }}>
+                      {formatCurrency(it.harga_satuan, it.currency_code, it.currency_symbol)}
+                    </td>
                     <td style={{ padding: '8px', fontWeight: 600 }}>
-                      {formatRupiah(it.jumlah * it.harga_satuan)}
+                      {formatCurrency(it.jumlah * it.harga_satuan, it.currency_code, it.currency_symbol)}
                     </td>
                     <td style={{ padding: '8px' }}>{it.catatan || '-'}</td>
                     <td style={{ padding: '8px', textAlign: 'right' }}>
@@ -1127,7 +1168,7 @@ export default function PurchaseOrdersSection({
           </div>
           <div className="form-group">
             <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-              Biaya Lain (IDR)
+              Biaya Lain ({draftCurrencyCode})
             </label>
             <input
               type="number"
@@ -1151,13 +1192,13 @@ export default function PurchaseOrdersSection({
             }}
           >
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-              Subtotal: {formatRupiah(draftSubtotal)}
+              Subtotal: {formatCurrency(draftSubtotal, draftCurrencyCode, draftCurrencySymbol)}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-              Pajak ({pajakPersen}%): {formatRupiah(draftTaxAmount)}
+              Pajak ({pajakPersen}%): {formatCurrency(draftTaxAmount, draftCurrencyCode, draftCurrencySymbol)}
             </div>
             <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--primary)' }}>
-              Grand Total: {formatRupiah(draftGrandTotal)}
+              Grand Total: {formatCurrency(draftGrandTotal, draftCurrencyCode, draftCurrencySymbol)}
             </div>
           </div>
         </div>
@@ -1246,6 +1287,16 @@ export default function PurchaseOrdersSection({
               <div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tanggal PO</div>
                 <div style={{ fontWeight: 600 }}>{formatDateShort(detailPo.tanggal_po)}</div>
+              </div>
+              {detailPo.pr_nomor && (
+                <div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Referensi PR</div>
+                  <div style={{ fontWeight: 700, color: 'var(--primary)' }}>{detailPo.pr_nomor}</div>
+                </div>
+              )}
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Mata Uang</div>
+                <div style={{ fontWeight: 600 }}>{detailPo.currency_code || 'IDR'}</div>
               </div>
               <div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Status</div>
@@ -1345,8 +1396,20 @@ export default function PurchaseOrdersSection({
                       <td style={{ padding: '8px', fontWeight: 600 }}>
                         {it.jumlah} {it.satuan || ''}
                       </td>
-                      <td style={{ padding: '8px' }}>{formatRupiah(it.harga_satuan)}</td>
-                      <td style={{ padding: '8px', fontWeight: 600 }}>{formatRupiah(it.subtotal)}</td>
+                      <td style={{ padding: '8px' }}>
+                        {formatCurrency(
+                          it.harga_satuan,
+                          detailPo.currency_code || 'IDR',
+                          detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                        )}
+                      </td>
+                      <td style={{ padding: '8px', fontWeight: 600 }}>
+                        {formatCurrency(
+                          it.subtotal,
+                          detailPo.currency_code || 'IDR',
+                          detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                        )}
+                      </td>
                       <td style={{ padding: '8px' }}>{it.catatan || '-'}</td>
                     </tr>
                   ))}
@@ -1355,17 +1418,49 @@ export default function PurchaseOrdersSection({
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 20, flexWrap: 'wrap', fontSize: 13 }}>
-              <span>Subtotal: <strong>{formatRupiah(detailPo.subtotal)}</strong></span>
+              <span>
+                Subtotal:{' '}
+                <strong>
+                  {formatCurrency(
+                    detailPo.subtotal,
+                    detailPo.currency_code || 'IDR',
+                    detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                  )}
+                </strong>
+              </span>
               <span>
                 Pajak
                 {Number(detailPo.subtotal) > 0 && Number(detailPo.pajak) > 0
                   ? ` (${Math.round((Number(detailPo.pajak) / Number(detailPo.subtotal)) * 100)}%)`
                   : ''}
-                : <strong>{formatRupiah(detailPo.pajak)}</strong>
+                :{' '}
+                <strong>
+                  {formatCurrency(
+                    detailPo.pajak,
+                    detailPo.currency_code || 'IDR',
+                    detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                  )}
+                </strong>
               </span>
-              <span>Biaya Lain: <strong>{formatRupiah(detailPo.biaya_lain)}</strong></span>
+              <span>
+                Biaya Lain:{' '}
+                <strong>
+                  {formatCurrency(
+                    detailPo.biaya_lain,
+                    detailPo.currency_code || 'IDR',
+                    detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                  )}
+                </strong>
+              </span>
               <span style={{ fontSize: 15, color: 'var(--primary)' }}>
-                Grand Total: <strong>{formatRupiah(detailPo.grand_total)}</strong>
+                Grand Total:{' '}
+                <strong>
+                  {formatCurrency(
+                    detailPo.grand_total,
+                    detailPo.currency_code || 'IDR',
+                    detailPo.currency_symbol ?? (detailPo.currency_code ? null : 'Rp')
+                  )}
+                </strong>
               </span>
             </div>
 
@@ -1416,7 +1511,16 @@ export default function PurchaseOrdersSection({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-primary)', fontSize: 13 }}>
               <div>Supplier: <strong>{approvalTarget.supplier_name}</strong></div>
-              <div>Grand Total: <strong style={{ color: 'var(--primary)' }}>{formatRupiah(approvalTarget.grand_total)}</strong></div>
+              <div>
+                Grand Total:{' '}
+                <strong style={{ color: 'var(--primary)' }}>
+                  {formatCurrency(
+                    approvalTarget.grand_total,
+                    approvalTarget.currency_code || 'IDR',
+                    approvalTarget.currency_symbol ?? (approvalTarget.currency_code ? null : 'Rp')
+                  )}
+                </strong>
+              </div>
               <div>Jumlah Item: <strong>{approvalTarget.items.length} item</strong></div>
             </div>
             <div className="form-group">
@@ -1569,7 +1673,14 @@ export default function PurchaseOrdersSection({
 
                 return (
                 <tr key={po.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                  <td style={{ padding: '10px 8px', fontWeight: 700 }}>{po.nomor_po}</td>
+                  <td style={{ padding: '10px 8px' }}>
+                    <div style={{ fontWeight: 700 }}>{po.nomor_po}</div>
+                    {po.pr_nomor && (
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Ref: {po.pr_nomor}
+                      </div>
+                    )}
+                  </td>
                   <td style={{ padding: '10px 8px', fontWeight: 600 }}>{po.supplier_name}</td>
                   <td style={{ padding: '10px 8px' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -1670,7 +1781,13 @@ export default function PurchaseOrdersSection({
                   </td>
                   <td style={{ padding: '10px 8px' }}>{formatDateShort(po.tanggal_po)}</td>
                   <td style={{ padding: '10px 8px' }}>{po.items.length} item</td>
-                  <td style={{ padding: '10px 8px', fontWeight: 700 }}>{formatRupiah(po.grand_total)}</td>
+                  <td style={{ padding: '10px 8px', fontWeight: 700 }}>
+                    {formatCurrency(
+                      po.grand_total,
+                      po.currency_code || 'IDR',
+                      po.currency_symbol ?? (po.currency_code ? null : 'Rp')
+                    )}
+                  </td>
                   <td style={{ padding: '10px 8px' }}>
                     <span
                       style={{

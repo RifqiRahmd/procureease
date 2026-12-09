@@ -69,6 +69,7 @@ export async function POST(req: Request) {
     for (const group of groups) {
       const created = await createSinglePoInTx(client, {
         nomor_po: groups.length === 1 ? group.nomor_po : undefined,
+        pr_id: prId,
         supplier_id: group.supplier_id,
         staff_user_id: userId,
         tanggal_po: body.tanggal_po,
@@ -121,7 +122,9 @@ export async function POST(req: Request) {
     await client.query('ROLLBACK');
     if (
       err instanceof Error &&
-      (err.message.includes('tidak valid untuk supplier') || err.message.includes('Tarif pajak'))
+      (err.message.includes('tidak valid untuk supplier') ||
+        err.message.includes('Tarif pajak') ||
+        err.message.includes('mata uang yang sama'))
     ) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }

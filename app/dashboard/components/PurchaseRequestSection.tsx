@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Eye, FileDown, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import Modal from './Modal';
 import SearchableSelect from './SearchableSelect';
+import { formatCurrency } from './procurementUtils';
 import type { RequestItemEntry, RequestMetadata, SupplierItem } from '../types';
 
 interface PurchaseRequestSectionProps {
@@ -15,12 +16,20 @@ interface PurchaseRequestSectionProps {
   onNotify?: (message: string) => void;
 }
 
-const formatRupiah = (val: string | number) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(Number(val || 0));
+const formatEstimateSummary = (items: RequestItemEntry[]): string => {
+  if (items.length === 0) return formatCurrency(0, 'IDR', 'Rp');
+  const byCurrency = new Map<string, { code: string; symbol: string | null; sum: number }>();
+  for (const it of items) {
+    const code = it.currency_code || 'IDR';
+    const symbol = it.currency_symbol ?? (code === 'IDR' ? 'Rp' : null);
+    const prev = byCurrency.get(code) ?? { code, symbol, sum: 0 };
+    prev.sum += it.qty * it.estimated_price;
+    byCurrency.set(code, prev);
+  }
+  return Array.from(byCurrency.values())
+    .map((g) => formatCurrency(g.sum, g.code, g.symbol))
+    .join(' + ');
+};
 
 const formatDateId = (dateStr: string) => {
   if (!dateStr) return '-';
@@ -37,10 +46,10 @@ interface PrintableSheetProps {
   items: RequestItemEntry[];
   meta: RequestMetadata;
   totalQty: number;
-  totalEstimate: number;
+  totalEstimateText: string;
 }
 
-function PrintableRequestSheet({ items, meta, totalQty, totalEstimate }: PrintableSheetProps) {
+function PrintableRequestSheet({ items, meta, totalQty, totalEstimateText }: PrintableSheetProps) {
   return (
     <div
       style={{
@@ -84,10 +93,7 @@ function PrintableRequestSheet({ items, meta, totalQty, totalEstimate }: Printab
         <div style={{ textAlign: 'right' }}>
           <div style={{ fontSize: 15, fontWeight: 800, color: '#0f172a', letterSpacing: 0.4 }}>
             DAFTAR PERMINTAAN BARANG
-          </div>
-          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
-            No. Dokumen: <strong style={{ color: '#0f172a' }}>{meta.doc_number || '-'}</strong>
-          </div>
+          </div>          
         </div>
       </div>
 
@@ -197,10 +203,14 @@ function PrintableRequestSheet({ items, meta, totalQty, totalEstimate }: Printab
                 {meta.show_prices && (
                   <>
                     <td style={{ border: '1px solid #cbd5e1', padding: '7px 8px', textAlign: 'right' }}>
-                      {item.estimated_price > 0 ? formatRupiah(item.estimated_price) : '-'}
+                      {item.estimated_price > 0
+                        ? formatCurrency(item.estimated_price, item.currency_code, item.currency_symbol)
+                        : '-'}
                     </td>
                     <td style={{ border: '1px solid #cbd5e1', padding: '7px 8px', textAlign: 'right', fontWeight: 600 }}>
-                      {item.estimated_price > 0 ? formatRupiah(subtotal) : '-'}
+                      {item.estimated_price > 0
+                        ? formatCurrency(subtotal, item.currency_code, item.currency_symbol)
+                        : '-'}
                     </td>
                   </>
                 )}
@@ -227,7 +237,7 @@ function PrintableRequestSheet({ items, meta, totalQty, totalEstimate }: Printab
               <>
                 <td style={{ border: '1px solid #cbd5e1', padding: '8px' }} />
                 <td style={{ border: '1px solid #cbd5e1', padding: '8px', textAlign: 'right' }}>
-                  {formatRupiah(totalEstimate)}
+                  {totalEstimateText}
                 </td>
               </>
             )}
@@ -247,28 +257,7 @@ function PrintableRequestSheet({ items, meta, totalQty, totalEstimate }: Printab
           fontSize: 11,
           breakInside: 'avoid',
         }}
-      >
-        <div>
-          <div style={{ color: '#475569', marginBottom: 52 }}>Diminta oleh,</div>
-          <div style={{ borderTop: '1px solid #0f172a', paddingTop: 4, fontWeight: 700 }}>
-            {meta.requester_name || '( Pemohon )'}
-          </div>
-          {meta.department && (
-            <div style={{ fontSize: 10, color: '#475569' }}>{meta.department}</div>
-          )}
-        </div>
-        <div>
-          <div style={{ color: '#475569', marginBottom: 52 }}>Diperiksa oleh,</div>
-          <div style={{ borderTop: '1px solid #0f172a', paddingTop: 4, fontWeight: 700 }}>
-            ( Procurement / Gudang )
-          </div>
-        </div>
-        <div>
-          <div style={{ color: '#475569', marginBottom: 52 }}>Disetujui oleh,</div>
-          <div style={{ borderTop: '1px solid #0f172a', paddingTop: 4, fontWeight: 700 }}>
-            ( Pimpinan / Manager )
-          </div>
-        </div>
+      >        
       </div>
     </div>
   );
@@ -324,8 +313,8 @@ export default function PurchaseRequestSection({
     [requestItems]
   );
 
-  const totalEstimate = useMemo(
-    () => requestItems.reduce((sum, item) => sum + item.qty * item.estimated_price, 0),
+  const totalEstimateText = useMemo(
+    () => formatEstimateSummary(requestItems),
     [requestItems]
   );
 
@@ -360,6 +349,8 @@ export default function PurchaseRequestSection({
         specification: selectedProduct.specification || '',
         unit_label: selectedProduct.unit_symbol || selectedProduct.unit_name,
         estimated_price: Number(selectedProduct.price || 0),
+        currency_code: selectedProduct.currency_code || 'IDR',
+        currency_symbol: selectedProduct.currency_symbol || 'Rp',
         qty,
         notes: trimmedNotes,
       };
@@ -460,7 +451,7 @@ export default function PurchaseRequestSection({
               items={requestItems}
               meta={requestMeta}
               totalQty={totalQty}
-              totalEstimate={totalEstimate}
+              totalEstimateText={totalEstimateText}
             />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -589,39 +580,7 @@ export default function PurchaseRequestSection({
           >
             <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
               Tambah Barang ke Daftar Permintaan
-            </h3>
-            <div style={{ display: 'inline-flex', gap: 6, background: 'var(--bg-primary)', padding: 4, borderRadius: 10, border: '1px solid var(--border-color)' }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setInputMode('catalog')}
-                style={{
-                  padding: '7px 12px',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  background: inputMode === 'catalog' ? 'var(--primary)' : 'transparent',
-                  color: inputMode === 'catalog' ? '#ffffff' : 'var(--text-muted)',
-                }}
-              >
-                Pilih dari Master Barang
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setInputMode('manual')}
-                style={{
-                  padding: '7px 12px',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  background: inputMode === 'manual' ? 'var(--primary)' : 'transparent',
-                  color: inputMode === 'manual' ? '#ffffff' : 'var(--text-muted)',
-                }}
-              >
-                Input Manual
-              </button>
-            </div>
+            </h3>            
           </div>
 
           {inputMode === 'catalog' ? (
@@ -735,7 +694,12 @@ export default function PurchaseRequestSection({
                     <strong>Satuan:</strong> {selectedProduct.unit_symbol || selectedProduct.unit_name}
                   </span>
                   <span>
-                    <strong>Estimasi Harga:</strong> {formatRupiah(selectedProduct.price)}
+                    <strong>Estimasi Harga:</strong>{' '}
+                    {formatCurrency(
+                      selectedProduct.price,
+                      selectedProduct.currency_code,
+                      selectedProduct.currency_symbol
+                    )}
                   </span>
                   {selectedProduct.specification && (
                     <span>
@@ -745,146 +709,7 @@ export default function PurchaseRequestSection({
                 </div>
               )}
             </form>
-          ) : (
-            <form
-              onSubmit={handleAddManual}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-                gap: 10,
-                alignItems: 'end',
-              }}
-            >
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Nama Barang *
-                </label>
-                <input
-                  type="text"
-                  required
-                  className="form-control"
-                  placeholder="Misal: Kertas A4 80gr"
-                  value={manualForm.item_name}
-                  onChange={(e) => setManualForm({ ...manualForm, item_name: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Kategori
-                </label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Misal: ATK"
-                  value={manualForm.category_name}
-                  onChange={(e) => setManualForm({ ...manualForm, category_name: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Jenis / Brand
-                </label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Misal: PaperOne"
-                  value={manualForm.brand_name}
-                  onChange={(e) => setManualForm({ ...manualForm, brand_name: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Spesifikasi
-                </label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Misal: 1 rim = 500 lembar"
-                  value={manualForm.specification}
-                  onChange={(e) => setManualForm({ ...manualForm, specification: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Qty *
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  required
-                  className="form-control"
-                  value={manualForm.qty}
-                  onChange={(e) => setManualForm({ ...manualForm, qty: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Satuan *
-                </label>
-                <input
-                  type="text"
-                  required
-                  className="form-control"
-                  placeholder="pcs / rim / box"
-                  value={manualForm.unit_label}
-                  onChange={(e) => setManualForm({ ...manualForm, unit_label: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Estimasi Harga (Rp)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  className="form-control"
-                  value={manualForm.estimated_price}
-                  onChange={(e) => setManualForm({ ...manualForm, estimated_price: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label" style={{ fontSize: 12, fontWeight: 600 }}>
-                  Catatan Item
-                </label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Opsional..."
-                  value={manualForm.notes}
-                  onChange={(e) => setManualForm({ ...manualForm, notes: e.target.value })}
-                  style={{ borderRadius: 10 }}
-                />
-              </div>
-              <div>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  style={{
-                    width: '100%',
-                    padding: '10px 16px',
-                    borderRadius: 10,
-                    fontWeight: 600,
-                    fontSize: 13,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    height: 41,
-                  }}
-                >
-                  <Plus size={16} />
-                  Tambah Manual
-                </button>
-              </div>
-            </form>
-          )}
+          ): (null) }
         </div>
 
         {/* Card 3: Tabel List Permintaan */}
@@ -1080,10 +905,14 @@ export default function PurchaseRequestSection({
                       </td>
                       <td style={{ padding: '10px 8px' }}>{row.unit_label}</td>
                       <td style={{ padding: '10px 8px' }}>
-                        {row.estimated_price > 0 ? formatRupiah(row.estimated_price) : '-'}
+                        {row.estimated_price > 0
+                          ? formatCurrency(row.estimated_price, row.currency_code, row.currency_symbol)
+                          : '-'}
                       </td>
                       <td style={{ padding: '10px 8px', fontWeight: 600 }}>
-                        {row.estimated_price > 0 ? formatRupiah(subtotal) : '-'}
+                        {row.estimated_price > 0
+                          ? formatCurrency(subtotal, row.currency_code, row.currency_symbol)
+                          : '-'}
                       </td>
                       <td style={{ padding: '10px 8px' }}>
                         <input
@@ -1141,7 +970,7 @@ export default function PurchaseRequestSection({
               <div>
                 Estimasi Total Biaya:{' '}
                 <strong style={{ fontSize: 15, color: 'var(--primary)' }}>
-                  {formatRupiah(totalEstimate)}
+                  {totalEstimateText}
                 </strong>
               </div>
             </div>
@@ -1155,7 +984,7 @@ export default function PurchaseRequestSection({
           items={requestItems}
           meta={requestMeta}
           totalQty={totalQty}
-          totalEstimate={totalEstimate}
+          totalEstimateText={totalEstimateText}
         />
       </div>
     </>

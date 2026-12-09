@@ -65,21 +65,23 @@ export async function insertPrDetails(
 
 /**
  * Validates and inserts purchase_order_details inside an active transaction,
- * returning the summed line-item subtotal.
+ * returning the summed line-item subtotal and resolved currency_id.
  */
 export async function insertPoDetails(
   client: PoolClient,
   poId: number,
   supplierId: number,
   items: PoItemInput[]
-): Promise<number> {
+): Promise<{ subtotal: number; currencyId: number }> {
   let poSubtotal = 0;
+  let poCurrencyId: number | null = null;
 
   for (const item of items) {
     const siRes = await client.query<{
       id: number;
       variant_id: number;
       price: string;
+      currency_id: number;
       specification: string;
       unit_name: string;
       unit_symbol: string | null;
@@ -88,6 +90,7 @@ export async function insertPoDetails(
          si.id,
          si.variant_id,
          si.price,
+         si.currency_id,
          iv.specification,
          u.unit_name,
          u.unit_symbol
@@ -105,6 +108,15 @@ export async function insertPoDetails(
     }
 
     const row = siRes.rows[0];
+    const rowCurrencyId = Number(row.currency_id || 1);
+    if (poCurrencyId === null) {
+      poCurrencyId = rowCurrencyId;
+    } else if (poCurrencyId !== rowCurrencyId) {
+      throw new Error(
+        'Semua item dalam satu PO harus menggunakan mata uang yang sama'
+      );
+    }
+
     const hargaSatuan = Number(row.price || 0);
     const lineSubtotal = Number(item.jumlah) * hargaSatuan;
     poSubtotal += lineSubtotal;
@@ -128,7 +140,7 @@ export async function insertPoDetails(
     );
   }
 
-  return poSubtotal;
+  return { subtotal: poSubtotal, currencyId: poCurrencyId ?? 1 };
 }
 
 export function buildDocumentNumber(prefix: string, nextSeq: number): string {
@@ -157,6 +169,8 @@ export function computePoTaxAndTotal(
 
 export interface CreatePoInTxInput {
   nomor_po?: string;
+  pr_id?: number | null;
+  currency_id?: number | null;
   supplier_id: number;
   staff_user_id: number;
   tanggal_po?: string | null;
@@ -197,11 +211,12 @@ export async function createSinglePoInTx(
 
   const poInsert = await client.query<{ id: number }>(
     `INSERT INTO purchase_orders
-       (nomor_po, supplier_id, staff_user_id, tanggal_po, tanggal_pengiriman, alamat_pengiriman, catatan, pajak, biaya_lain, status, submitted_at)
-     VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, 0, $8, $9, $10)
+       (nomor_po, pr_id, supplier_id, staff_user_id, tanggal_po, tanggal_pengiriman, alamat_pengiriman, catatan, pajak, biaya_lain, status, submitted_at)
+     VALUES ($1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, $7, $8, 0, $9, $10, $11)
      RETURNING id`,
     [
       nomorPo,
+      input.pr_id || null,
       input.supplier_id,
       input.staff_user_id,
       input.tanggal_po || null,
@@ -215,7 +230,13 @@ export async function createSinglePoInTx(
   );
 
   const poId = Number(poInsert.rows[0].id);
-  const subtotal = await insertPoDetails(client, poId, input.supplier_id, input.items);
+  const { subtotal, currencyId } = await insertPoDetails(
+    client,
+    poId,
+    input.supplier_id,
+    input.items
+  );
+  const resolvedCurrencyId = input.currency_id ? Number(input.currency_id) : currencyId;
   const { pajak: computedPajak, grandTotal } = computePoTaxAndTotal(
     subtotal,
     input.biaya_lain,
@@ -224,8 +245,8 @@ export async function createSinglePoInTx(
   );
 
   await client.query(
-    'UPDATE purchase_orders SET subtotal = $1, pajak = $2, grand_total = $3 WHERE id = $4',
-    [subtotal, computedPajak, grandTotal, poId]
+    'UPDATE purchase_orders SET subtotal = $1, pajak = $2, grand_total = $3, currency_id = $4 WHERE id = $5',
+    [subtotal, computedPajak, grandTotal, resolvedCurrencyId, poId]
   );
 
   await client.query(
